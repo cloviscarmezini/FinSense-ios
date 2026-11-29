@@ -363,14 +363,17 @@ public final class CloudSyncService: ObservableObject {
     private func executeSyncPushPull(hasRetriedAuth: Bool = false) async {
         guard let store else { return }
 
-        var remainingBatches = 20
+        var currentBatchSize = 250
+        var consecutiveShrinkRetries = 0
+        var remainingBatches = max(120, (outboxQueue.count / 50) + 20)
         while remainingBatches > 0 {
             remainingBatches -= 1
 
             let isLocalEmpty = store.transactions.isEmpty && store.accounts.isEmpty && store.categories.isEmpty && store.contracts.isEmpty && store.investments.isEmpty && store.debts.isEmpty
             let effectiveSinceRevision: Int64 = isLocalEmpty ? 0 : Int64(lastServerRevision)
 
-            let batchToSend = Array(outboxQueue.prefix(250))
+            let batchToSend = Array(outboxQueue.prefix(currentBatchSize))
+            let currentBatchCount = batchToSend.count
             let payload = SyncPushPullRequest(
                 clientId: clientId,
                 sinceRevision: effectiveSinceRevision,
@@ -420,6 +423,7 @@ public final class CloudSyncService: ObservableObject {
                 }
 
                 lastServerRevision = Int(response.latestRevision)
+                consecutiveShrinkRetries = 0
                 let now = Date()
                 lastSyncDate = now
                 hasRemoteUpdates = false
@@ -447,6 +451,17 @@ public final class CloudSyncService: ObservableObject {
                     break
                 }
             } catch {
+                let nsErr = error as NSError
+                let isBatchReducible = currentBatchCount > 50 && consecutiveShrinkRetries < 3 && (
+                    (error as? URLError)?.code == .timedOut ||
+                    (error as? URLError)?.code == .networkConnectionLost ||
+                    nsErr.code == 413 || nsErr.code == 502 || nsErr.code == 503 || nsErr.code == 504
+                )
+                if isBatchReducible {
+                    currentBatchSize = max(50, currentBatchSize / 2)
+                    consecutiveShrinkRetries += 1
+                    continue
+                }
                 syncStatus = .outOfSync(pendingCount: outboxQueue.count, reason: "Servidor indisponível")
                 break
             }
