@@ -10,6 +10,36 @@ public enum TransactionFilterTab: String, CaseIterable, Identifiable {
     public var id: String { rawValue }
 }
 
+public enum ExtratoSortOrder: String, CaseIterable, Identifiable {
+    case dateDescending = "date_desc"
+    case dateAscending = "date_asc"
+    case amountDescending = "amount_desc"
+    case amountAscending = "amount_asc"
+    case nameAscending = "name_asc"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .dateDescending: return "Data (Mais recentes)"
+        case .dateAscending: return "Data (Mais antigas)"
+        case .amountDescending: return "Maior valor"
+        case .amountAscending: return "Menor valor"
+        case .nameAscending: return "Nome (A–Z)"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .dateDescending: return "Mais recentes"
+        case .dateAscending: return "Mais antigas"
+        case .amountDescending: return "Maior valor"
+        case .amountAscending: return "Menor valor"
+        case .nameAscending: return "Nome (A–Z)"
+        }
+    }
+}
+
 public struct TransactionsListView: View {
     @ObservedObject var store: FinancialDataStore
     @ObservedObject var syncService: CloudSyncService
@@ -22,6 +52,15 @@ public struct TransactionsListView: View {
     }
 
     @State private var selectedFilter: TransactionFilterTab = .all
+    @AppStorage("extrato_sort_order") private var sortOrderRaw: String = ExtratoSortOrder.dateDescending.rawValue
+    @State private var selectedCategoryFilter: UUID? = nil
+    @State private var selectedAccountFilter: UUID? = nil
+    @State private var selectedCreditCardFilter: UUID? = nil
+    @State private var onlyNeedsReviewFilter: Bool = false
+    @State private var isFilterSheetPresented: Bool = false
+    @State private var isHeaderCollapsed: Bool = false
+    @State private var lastScrollOffset: CGFloat = 0
+    @State private var headerToggleCooldownUntil: Date = .distantPast
     @State private var searchText: String = ""
     @State private var isSearchVisible: Bool = false
     @State private var isAddSheetPresented: Bool = false
@@ -63,86 +102,97 @@ public struct TransactionsListView: View {
                         isAddSheetPresented = true
                     }
 
-                    // Seletor e Navegação de Mês
-                    PeriodNavigatorBar(
-                        title: AppFormatters.monthYear(store.selectedMonth),
-                        isCurrentPeriod: store.isInMonth(Date(), monthReference: store.selectedMonth),
-                        onPrevious: { store.changeMonth(by: -1) },
-                        onNext: { store.changeMonth(by: 1) },
-                        onSelectPeriod: { isMonthPickerPresented = true },
-                        onJumpToToday: { store.selectedMonth = Date() }
-                    )
+                    if !isHeaderCollapsed {
+                        VStack(spacing: 12) {
+                            // Seletor e Navegação de Mês (sem botão "Hoje" para manter largura confortável)
+                            PeriodNavigatorBar(
+                                title: AppFormatters.monthYear(store.selectedMonth),
+                                isCurrentPeriod: store.isInMonth(Date(), monthReference: store.selectedMonth),
+                                showJumpToToday: false,
+                                onPrevious: { store.changeMonth(by: -1) },
+                                onNext: { store.changeMonth(by: 1) },
+                                onSelectPeriod: { isMonthPickerPresented = true },
+                                onJumpToToday: { store.selectedMonth = Date() }
+                            )
 
-                    // Cards de Resumo Rápido do Filtro
-                    filterSummaryCards
+                            // Cards de Resumo Rápido do Filtro
+                            filterSummaryCards
 
-                    // Alerta de Descasamento de Caixa (Vale Intramês em 2 Níveis)
-                    let intraAnalysis = store.buildIntraMonthCashFlowAnalysis(for: store.selectedMonth)
-                    if intraAnalysis.alertLevel != .none && !store.isMonthPriorToCurrent(store.selectedMonth) {
-                        let isConfirmed = intraAnalysis.alertLevel == .confirmedDeficit
-                        let bannerColorHex = isConfirmed ? "#EF4444" : "#F59E0B"
-                        HStack(spacing: 10) {
-                            Image(systemName: isConfirmed ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(Color(hex: bannerColorHex))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(
-                                    isConfirmed
-                                        ? (intraAnalysis.isTemporaryTrough ? "Vale de caixa intramês" : "Falta de caixa confirmada")
-                                        : "Possibilidade de caixa negativo"
-                                )
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(Color(hex: bannerColorHex))
-                                Text(intraAnalysis.alertSummaryText ?? "Faltará saldo no período")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            IntraMonthSparklineView(analysis: intraAnalysis, height: 22)
-                                .frame(width: 85)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12)
-                                .fill(Color(hex: bannerColorHex).opacity(0.10))
-                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: bannerColorHex).opacity(0.32), lineWidth: 0.9))
-                        )
-                        .padding(.horizontal, 20)
-                    }
-
-                    // Pílulas Deslizantes de Filtro (Scroll horizontal para nunca achatar)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(TransactionFilterTab.allCases) { tab in
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
-                                        selectedFilter = tab
+                            // Alerta de Descasamento de Caixa (Vale Intramês em 2 Níveis)
+                            let intraAnalysisHeader = store.buildIntraMonthCashFlowAnalysis(for: store.selectedMonth)
+                            if intraAnalysisHeader.alertLevel != .none && !store.isMonthPriorToCurrent(store.selectedMonth) {
+                                let isConfirmed = intraAnalysisHeader.alertLevel == .confirmedDeficit
+                                let bannerColorHex = isConfirmed ? "#EF4444" : "#F59E0B"
+                                HStack(spacing: 10) {
+                                    Image(systemName: isConfirmed ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(Color(hex: bannerColorHex))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(
+                                            isConfirmed
+                                                ? (intraAnalysisHeader.isTemporaryTrough ? "Vale de caixa intramês" : "Falta de caixa confirmada")
+                                                : "Possibilidade de caixa negativo"
+                                        )
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(Color(hex: bannerColorHex))
+                                        Text(intraAnalysisHeader.alertSummaryText ?? "Faltará saldo no período")
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
                                     }
-                                } label: {
-                                    Text(tab.rawValue)
-                                        .font(.system(size: 13, weight: selectedFilter == tab ? .bold : .medium))
-                                        .foregroundStyle(selectedFilter == tab ? .white : Color.primary)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7)
-                                        .background {
-                                            if selectedFilter == tab {
-                                                Capsule()
-                                                    .fill(Color(hex: "#0284C7"))
-                                            } else {
-                                                Capsule()
-                                                    .fill(.ultraThinMaterial)
-                                                    .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 0.8))
-                                            }
-                                        }
+                                    Spacer()
+                                    IntraMonthSparklineView(analysis: intraAnalysisHeader, height: 22)
+                                        .frame(width: 85)
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .fill(Color(hex: bannerColorHex).opacity(0.10))
+                                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: bannerColorHex).opacity(0.32), lineWidth: 0.9))
+                                )
+                                .padding(.horizontal, 20)
                             }
+
+                            // Pílulas Deslizantes de Filtro (Scroll horizontal para nunca achatar)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(TransactionFilterTab.allCases) { tab in
+                                        Button {
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                            withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
+                                                selectedFilter = tab
+                                            }
+                                        } label: {
+                                            Text(tab.rawValue)
+                                                .font(.system(size: 13, weight: selectedFilter == tab ? .bold : .medium))
+                                                .foregroundStyle(selectedFilter == tab ? .white : Color.primary)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                                .padding(.horizontal, 14)
+                                                .padding(.vertical, 7)
+                                                .background {
+                                                    if selectedFilter == tab {
+                                                        Capsule()
+                                                            .fill(Color(hex: "#0284C7"))
+                                                    } else {
+                                                        Capsule()
+                                                            .fill(.ultraThinMaterial)
+                                                            .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 0.8))
+                                                    }
+                                                }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 20)
+                            }
+
+                            // Ordenação (persistente) e Filtros Diversos (resetam ao sair do Extrato)
+                            sortAndFiltersBar
                         }
-                        .padding(.horizontal, 20)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                     }
+
+                    let intraAnalysis = store.buildIntraMonthCashFlowAnalysis(for: store.selectedMonth)
 
                     // Barra de Seleção em Massa (ativada ao segurar uma transação)
                     if isBulkSelectionMode {
@@ -272,13 +322,29 @@ public struct TransactionsListView: View {
                     .environment(\.defaultMinListRowHeight, 1)
                     .coordinateSpace(name: "extratoScroll")
                     .onPreferenceChange(ScrollOffsetPreferenceKey.self) { offset in
-                        if offset > 25 && !isSearchVisible {
+                        let delta = offset - lastScrollOffset
+                        lastScrollOffset = offset
+
+                        if offset > 28 && !isSearchVisible {
                             withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                                 isSearchVisible = true
                             }
                         } else if offset < -60 && isSearchVisible && searchText.isEmpty {
                             withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                                 isSearchVisible = false
+                            }
+                        }
+
+                        guard Date() > headerToggleCooldownUntil else { return }
+                        if delta < -10 && offset < -24 && !isHeaderCollapsed {
+                            headerToggleCooldownUntil = Date().addingTimeInterval(0.32)
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                isHeaderCollapsed = true
+                            }
+                        } else if (delta > 12 || offset >= -6) && isHeaderCollapsed {
+                            headerToggleCooldownUntil = Date().addingTimeInterval(0.32)
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                isHeaderCollapsed = false
                             }
                         }
                     }
@@ -307,6 +373,24 @@ public struct TransactionsListView: View {
             }
             .sheet(item: $payingInvoiceContext) { ctx in
                 PayCreditCardInvoiceIOSSheet(store: store, card: ctx.card, summary: ctx.summary)
+            }
+            .sheet(isPresented: $isFilterSheetPresented) {
+                ExtratoFiltersSheet(
+                    store: store,
+                    selectedCategoryId: $selectedCategoryFilter,
+                    selectedAccountId: $selectedAccountFilter,
+                    selectedCreditCardId: $selectedCreditCardFilter,
+                    onlyNeedsReview: $onlyNeedsReviewFilter
+                )
+            }
+            .onDisappear {
+                // Filtros não devem ser salvos ao sair do Extrato
+                if !isFilterSheetPresented && !isAddSheetPresented && !isMonthPickerPresented && editingTransaction == nil && confirmingInstallmentPaymentTx == nil && payingInvoiceContext == nil {
+                    selectedCategoryFilter = nil
+                    selectedAccountFilter = nil
+                    selectedCreditCardFilter = nil
+                    onlyNeedsReviewFilter = false
+                }
             }
             .alert(
                 transactionPendingPaymentToggle.map { paymentAlertTitle(for: $0) } ?? "",
@@ -468,6 +552,86 @@ public struct TransactionsListView: View {
         }
     }
 
+    private var sortOrder: ExtratoSortOrder {
+        ExtratoSortOrder(rawValue: sortOrderRaw) ?? .dateDescending
+    }
+
+    private var activeFiltersCount: Int {
+        var count = 0
+        if selectedCategoryFilter != nil { count += 1 }
+        if selectedAccountFilter != nil { count += 1 }
+        if selectedCreditCardFilter != nil { count += 1 }
+        if onlyNeedsReviewFilter { count += 1 }
+        return count
+    }
+
+    private var sortAndFiltersBar: some View {
+        HStack(spacing: 10) {
+            Menu {
+                ForEach(ExtratoSortOrder.allCases) { order in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        sortOrderRaw = order.rawValue
+                    } label: {
+                        HStack {
+                            Text(order.title)
+                            if sortOrder == order {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 11, weight: .bold))
+                    Text("Ordenar: \(sortOrder.shortTitle)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(Color.primary)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 0.8))
+                )
+            }
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                isFilterSheetPresented = true
+            } label: {
+                let count = activeFiltersCount
+                HStack(spacing: 6) {
+                    Image(systemName: "line.3.horizontal.decrease.circle\(count > 0 ? ".fill" : "")")
+                        .font(.system(size: 12, weight: .bold))
+                    Text(count > 0 ? "Filtros (\(count))" : "Filtros")
+                        .font(.system(size: 12, weight: .bold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(count > 0 ? .white : Color.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background {
+                    if count > 0 {
+                        Capsule().fill(Color(hex: "#0284C7"))
+                    } else {
+                        Capsule()
+                            .fill(.ultraThinMaterial)
+                            .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 0.8))
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 20)
+    }
+
     private struct DayGroup {
         let date: Date
         let transactions: [FinancialTransaction]
@@ -487,6 +651,20 @@ public struct TransactionsListView: View {
         case .pending: list = list.filter { !$0.isPaid }
         }
 
+        // Filtros avançados do modal (não persistentes)
+        if let catId = selectedCategoryFilter {
+            list = list.filter { $0.categoryId == catId }
+        }
+        if let accId = selectedAccountFilter {
+            list = list.filter { $0.accountId == accId }
+        }
+        if let cardId = selectedCreditCardFilter {
+            list = list.filter { $0.creditCardId == cardId }
+        }
+        if onlyNeedsReviewFilter {
+            list = list.filter { $0.needsReview == true }
+        }
+
         // Busca
         if !searchText.isEmpty {
             let query = searchText.lowercased()
@@ -503,10 +681,33 @@ public struct TransactionsListView: View {
             cal.startOfDay(for: tx.date)
         }
 
-        return grouped.keys.sorted(by: >).map { date in
-            let dayTxs = grouped[date]!.sorted(by: { $0.date > $1.date })
-            let dayNet = dayTxs.reduce(0.0) { $0 + store.effectiveSignedTransactionAmount(for: $1) }
-            return DayGroup(date: date, transactions: dayTxs, netAmount: dayNet)
+        let sortedDates: [Date] = {
+            switch sortOrder {
+            case .dateAscending:
+                return grouped.keys.sorted(by: <)
+            default:
+                return grouped.keys.sorted(by: >)
+            }
+        }()
+
+        return sortedDates.map { date in
+            let dayItems = grouped[date] ?? []
+            let sortedItems: [FinancialTransaction] = {
+                switch sortOrder {
+                case .dateDescending:
+                    return dayItems.sorted { $0.date > $1.date }
+                case .dateAscending:
+                    return dayItems.sorted { $0.date < $1.date }
+                case .amountDescending:
+                    return dayItems.sorted { store.effectiveTransactionAmount(for: $0) > store.effectiveTransactionAmount(for: $1) }
+                case .amountAscending:
+                    return dayItems.sorted { store.effectiveTransactionAmount(for: $0) < store.effectiveTransactionAmount(for: $1) }
+                case .nameAscending:
+                    return dayItems.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                }
+            }()
+            let dayNet = sortedItems.reduce(0.0) { $0 + store.effectiveSignedTransactionAmount(for: $1) }
+            return DayGroup(date: date, transactions: sortedItems, netAmount: dayNet)
         }
     }
 
@@ -1060,6 +1261,82 @@ private struct BadgeFlowLayout: Layout {
             currentX += size.width + horizontalSpacing
             rowHeight = max(rowHeight, size.height)
         }
+    }
+}
+
+// MARK: - Modal de Filtros Diversos do Extrato (não persistente)
+
+public struct ExtratoFiltersSheet: View {
+    @ObservedObject var store: FinancialDataStore
+    @Binding var selectedCategoryId: UUID?
+    @Binding var selectedAccountId: UUID?
+    @Binding var selectedCreditCardId: UUID?
+    @Binding var onlyNeedsReview: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    public var body: some View {
+        NavigationStack {
+            Form {
+                Section("Categoria") {
+                    Picker("Categoria", selection: $selectedCategoryId) {
+                        Text("Todas as categorias").tag(UUID?.none)
+                        ForEach(store.categories.sorted { $0.name < $1.name }) { cat in
+                            Text(cat.name).tag(UUID?.some(cat.id))
+                        }
+                    }
+                }
+
+                Section("Conta Bancária") {
+                    Picker("Conta", selection: $selectedAccountId) {
+                        Text("Todas as contas").tag(UUID?.none)
+                        ForEach(store.accounts.sorted { $0.name < $1.name }) { acc in
+                            Text(acc.name).tag(UUID?.some(acc.id))
+                        }
+                    }
+                }
+
+                if !store.creditCards.isEmpty {
+                    Section("Cartão de Crédito") {
+                        Picker("Cartão", selection: $selectedCreditCardId) {
+                            Text("Todos os cartões").tag(UUID?.none)
+                            ForEach(store.creditCards.sorted { $0.name < $1.name }) { card in
+                                Text(card.name).tag(UUID?.some(card.id))
+                            }
+                        }
+                    }
+                }
+
+                Section("Revisão") {
+                    Toggle("Apenas transações para revisar", isOn: $onlyNeedsReview)
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        selectedCategoryId = nil
+                        selectedAccountId = nil
+                        selectedCreditCardId = nil
+                        onlyNeedsReview = false
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text("Limpar Filtros")
+                            Spacer()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Filtros do Extrato")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Aplicar") {
+                        dismiss()
+                    }
+                    .bold()
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

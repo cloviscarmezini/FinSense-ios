@@ -169,6 +169,7 @@ public struct LiquidNavigationBar: View {
 public struct PeriodNavigatorBar: View {
     public let title: String
     public let isCurrentPeriod: Bool
+    public var showJumpToToday: Bool = true
     public let onPrevious: () -> Void
     public let onNext: () -> Void
     public let onSelectPeriod: () -> Void
@@ -177,6 +178,7 @@ public struct PeriodNavigatorBar: View {
     public init(
         title: String,
         isCurrentPeriod: Bool,
+        showJumpToToday: Bool = true,
         onPrevious: @escaping () -> Void,
         onNext: @escaping () -> Void,
         onSelectPeriod: @escaping () -> Void,
@@ -184,6 +186,7 @@ public struct PeriodNavigatorBar: View {
     ) {
         self.title = title
         self.isCurrentPeriod = isCurrentPeriod
+        self.showJumpToToday = showJumpToToday
         self.onPrevious = onPrevious
         self.onNext = onNext
         self.onSelectPeriod = onSelectPeriod
@@ -242,7 +245,7 @@ public struct PeriodNavigatorBar: View {
             }
             .buttonStyle(.plain)
 
-            if !isCurrentPeriod {
+            if showJumpToToday && !isCurrentPeriod {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     onJumpToToday()
