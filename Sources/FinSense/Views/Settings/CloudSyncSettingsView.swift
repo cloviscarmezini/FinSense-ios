@@ -71,7 +71,7 @@ public struct CloudSyncSettingsView: View {
                 .font(.system(size: 12))
 
                 Button("Predefinir: Produção") {
-                    syncService.baseURLString = "https://api.finsense.com.br/v1"
+                    syncService.baseURLString = "https://finsense-api-68268934875.us-central1.run.app/api/v1"
                 }
                 .font(.system(size: 12))
             }

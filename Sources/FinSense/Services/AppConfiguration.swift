@@ -16,7 +16,7 @@ public struct AppConfiguration {
         let fallbackEnv = "development"
         let fallbackVerbose = true
         #else
-        let fallbackBaseURL = "https://api.finsense.com.br/v1"
+        let fallbackBaseURL = "https://finsense-api-68268934875.us-central1.run.app/api/v1"
         let fallbackEnv = "production"
         let fallbackVerbose = false
         #endif
