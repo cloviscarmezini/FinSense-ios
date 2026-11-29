@@ -55,25 +55,23 @@ public struct CloudSyncSettingsView: View {
                 }
             }
 
-            Section("Endereço da API do Backend") {
-                TextField("URL Base", text: $syncService.baseURLString)
-                    .autocapitalization(.none)
-                    .keyboardType(.URL)
-
-                Button("Predefinir: Servidor Mac Local (192.168.68.68:8080)") {
-                    syncService.baseURLString = "http://192.168.68.68:8080/api/v1"
+            Section("Servidor (Build / Scheme)") {
+                HStack {
+                    Text("Ambiente")
+                    Spacer()
+                    Text(AppConfiguration.shared.appEnvironment.uppercased())
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color.secondary)
                 }
-                .font(.system(size: 12))
 
-                Button("Predefinir: Localhost (Simulador 8080)") {
-                    syncService.baseURLString = "http://localhost:8080/api/v1"
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("URL da API")
+                        .font(.system(size: 13))
+                    Text(syncService.baseURLString)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color.secondary)
+                        .textSelection(.enabled)
                 }
-                .font(.system(size: 12))
-
-                Button("Predefinir: Produção") {
-                    syncService.baseURLString = "https://finsense-api-68268934875.us-central1.run.app/api/v1"
-                }
-                .font(.system(size: 12))
             }
 
             Section("Ações de Sincronização") {

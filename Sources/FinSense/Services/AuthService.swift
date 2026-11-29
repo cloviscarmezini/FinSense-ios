@@ -24,7 +24,7 @@ public final class AuthService: ObservableObject {
     private var ongoingRenewalTask: Task<Bool, Never>?
 
     public var currentBaseURL: String {
-        userDefaults.string(forKey: "cloud_sync_base_url") ?? AppConfiguration.shared.apiBaseURL
+        AppConfiguration.shared.apiBaseURL
     }
 
     public init() {
