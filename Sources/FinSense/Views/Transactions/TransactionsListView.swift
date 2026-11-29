@@ -91,19 +91,19 @@ public struct TransactionsListView: View {
                     .ignoresSafeArea()
 
                 VStack(spacing: 12) {
-                    // Header de Navegação
-                    LiquidNavigationBar(
-                        syncService: syncService,
-                        title: "Extrato",
-                        subtitle: nil,
-                        trailingIcon: "plus"
-                    ) {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        isAddSheetPresented = true
-                    }
-
                     if !isHeaderCollapsed {
                         VStack(spacing: 12) {
+                            // Header de Navegação
+                            LiquidNavigationBar(
+                                syncService: syncService,
+                                title: "Extrato",
+                                subtitle: nil,
+                                trailingIcon: "plus"
+                            ) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                isAddSheetPresented = true
+                            }
+
                             // Seletor e Navegação de Mês (sem botão "Hoje" para manter largura confortável)
                             PeriodNavigatorBar(
                                 title: AppFormatters.monthYear(store.selectedMonth),
@@ -208,21 +208,6 @@ public struct TransactionsListView: View {
 
                     // Lista Nativa de Transações (scroll vertical 100% fluido + swipeActions nativo)
                     List {
-                        // Marcador invisível no topo para detecção de pull-down e exibição da busca
-                        Color.clear
-                            .frame(height: 1)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets())
-                            .background(
-                                GeometryReader { proxy in
-                                    Color.clear.preference(
-                                        key: ScrollOffsetPreferenceKey.self,
-                                        value: proxy.frame(in: .named("extratoScroll")).minY
-                                    )
-                                }
-                            )
-
                         if filteredGroupedDays.isEmpty {
                             VStack(spacing: 12) {
                                 Image(systemName: "tray.fill")
@@ -320,34 +305,38 @@ public struct TransactionsListView: View {
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                     .environment(\.defaultMinListRowHeight, 1)
-                    .coordinateSpace(name: "extratoScroll")
-                    .onPreferenceChange(ScrollOffsetPreferenceKey.self) { offset in
-                        let delta = offset - lastScrollOffset
-                        lastScrollOffset = offset
+                    .background(
+                        ListScrollOffsetObserver { contentOffsetY in
+                            let delta = contentOffsetY - lastScrollOffset
+                            lastScrollOffset = contentOffsetY
 
-                        if offset > 28 && !isSearchVisible {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                                isSearchVisible = true
+                            // Pull-down no topo revela a barra de busca
+                            if contentOffsetY < -28 && !isSearchVisible {
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                                    isSearchVisible = true
+                                }
+                            } else if contentOffsetY > 60 && isSearchVisible && searchText.isEmpty {
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                                    isSearchVisible = false
+                                }
                             }
-                        } else if offset < -60 && isSearchVisible && searchText.isEmpty {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                                isSearchVisible = false
+
+                            guard Date() > headerToggleCooldownUntil else { return }
+                            // Scrollando para baixo (contentOffsetY aumentando): oculta o header inteiro
+                            if delta > 12 && contentOffsetY > 24 && !isHeaderCollapsed {
+                                headerToggleCooldownUntil = Date().addingTimeInterval(0.32)
+                                withAnimation(.easeInOut(duration: 0.22)) {
+                                    isHeaderCollapsed = true
+                                }
+                            // Scrollando para cima (contentOffsetY diminuindo) em qualquer ponto ou próximo ao topo: exibe o header
+                            } else if (delta < -12 || contentOffsetY <= 8) && isHeaderCollapsed {
+                                headerToggleCooldownUntil = Date().addingTimeInterval(0.32)
+                                withAnimation(.easeInOut(duration: 0.22)) {
+                                    isHeaderCollapsed = false
+                                }
                             }
                         }
-
-                        guard Date() > headerToggleCooldownUntil else { return }
-                        if delta < -10 && offset < -24 && !isHeaderCollapsed {
-                            headerToggleCooldownUntil = Date().addingTimeInterval(0.32)
-                            withAnimation(.easeInOut(duration: 0.22)) {
-                                isHeaderCollapsed = true
-                            }
-                        } else if (delta > 12 || offset >= -6) && isHeaderCollapsed {
-                            headerToggleCooldownUntil = Date().addingTimeInterval(0.32)
-                            withAnimation(.easeInOut(duration: 0.22)) {
-                                isHeaderCollapsed = false
-                            }
-                        }
-                    }
+                    )
                 }
 
                 // Barra Flutuante de Confirmação em Massa
@@ -1337,6 +1326,83 @@ public struct ExtratoFiltersSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - Observador KVO Nativo de Scroll do List (Estilo Gmail em qualquer posição da lista)
+
+private struct ListScrollOffsetObserver: UIViewRepresentable {
+    let onOffsetChange: (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onOffsetChange: onOffsetChange)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        DispatchQueue.main.async {
+            context.coordinator.attachIfNeeded(from: view)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onOffsetChange = onOffsetChange
+        DispatchQueue.main.async {
+            context.coordinator.attachIfNeeded(from: uiView)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var onOffsetChange: (CGFloat) -> Void
+        private weak var observedScrollView: UIScrollView?
+        private var observation: NSKeyValueObservation?
+
+        init(onOffsetChange: @escaping (CGFloat) -> Void) {
+            self.onOffsetChange = onOffsetChange
+        }
+
+        deinit {
+            observation?.invalidate()
+        }
+
+        func attachIfNeeded(from view: UIView) {
+            guard observedScrollView == nil else { return }
+            guard let scrollView = findEnclosingListScrollView(from: view) else { return }
+            observedScrollView = scrollView
+            observation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+                let y = sv.contentOffset.y + sv.adjustedContentInset.top
+                DispatchQueue.main.async {
+                    self?.onOffsetChange(y)
+                }
+            }
+        }
+
+        private func findEnclosingListScrollView(from view: UIView) -> UIScrollView? {
+            var current: UIView? = view
+            for _ in 0..<5 {
+                guard let parent = current?.superview else { break }
+                if let found = breadthFirstScrollView(in: parent) {
+                    return found
+                }
+                current = parent
+            }
+            return nil
+        }
+
+        private func breadthFirstScrollView(in root: UIView) -> UIScrollView? {
+            var queue: [UIView] = root.subviews
+            while !queue.isEmpty {
+                let node = queue.removeFirst()
+                if let sv = node as? UIScrollView, !(node is UITextView) {
+                    return sv
+                }
+                queue.append(contentsOf: node.subviews)
+            }
+            return nil
+        }
     }
 }
 
