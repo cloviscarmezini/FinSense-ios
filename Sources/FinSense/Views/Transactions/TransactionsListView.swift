@@ -752,18 +752,17 @@ public struct TransactionRow: View {
                         .background(RoundedRectangle(cornerRadius: 6).fill(Color(hex: "#10B981").opacity(0.14)))
                     }
 
-                    HStack(spacing: 12) {
-                    if isBulkSelectionMode {
-                        Image(systemName: isEligibleForBulk
-                              ? (isSelected ? "checkmark.circle.fill" : "circle")
-                              : (transaction.isPaid ? "checkmark.circle.fill" : "minus.circle"))
-                            .font(.system(size: 21, weight: .semibold))
-                            .foregroundStyle(isEligibleForBulk
-                                             ? (isSelected ? Color(hex: "#10B981") : Color.secondary.opacity(0.7))
-                                             : Color.secondary.opacity(0.3))
-                    }
+                    HStack(alignment: .center, spacing: 12) {
+                        if isBulkSelectionMode {
+                            Image(systemName: isEligibleForBulk
+                                  ? (isSelected ? "checkmark.circle.fill" : "circle")
+                                  : (transaction.isPaid ? "checkmark.circle.fill" : "minus.circle"))
+                                .font(.system(size: 21, weight: .semibold))
+                                .foregroundStyle(isEligibleForBulk
+                                                 ? (isSelected ? Color(hex: "#10B981") : Color.secondary.opacity(0.7))
+                                                 : Color.secondary.opacity(0.3))
+                        }
 
-                    HStack(spacing: 12) {
                         ZStack {
                             Circle()
                                 .fill((isFullPayoffTx ? Color(hex: "#10B981") : Color(hex: cat?.colorHex ?? "#3B82F6")).opacity(0.18))
@@ -778,103 +777,27 @@ public struct TransactionRow: View {
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(isShadowed ? Color.secondary : (isFullPayoffTx ? Color(hex: "#10B981") : Color.primary))
                                 .strikethrough(isShadowed, color: .secondary)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
 
-                            HStack(spacing: 6) {
-                                if let acc {
-                                    Text(acc.name)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Color.secondary)
-                                } else if let card, transaction.isCreditCardExpense {
-                                    Text("💳 \(card.name)")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Color(hex: card.colorHex))
-                                }
-
-                                if transaction.isCreditCardExpense, let ymKey = transaction.creditCardInvoiceYearMonthKey {
-                                    let comps = CreditCardEngine.yearMonthComponents(fromKey: ymKey)
-                                    Text("Fatura \(CreditCardEngine.shortInvoiceLabel(year: comps.year, month: comps.month, calendar: store.calendar))")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color(hex: "#6366F1").opacity(0.16)))
-                                        .foregroundStyle(Color(hex: "#6366F1"))
-                                } else if transaction.isCreditCardInvoicePayment {
-                                    Text("Pagamento de Fatura")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color(hex: "#6366F1").opacity(0.16)))
-                                        .foregroundStyle(Color(hex: "#6366F1"))
-                                }
-
-                                if let badge = transaction.installmentBadge {
-                                    Text(badge)
-                                        .font(.system(size: 9, weight: .bold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.primary.opacity(0.08)))
-                                        .foregroundStyle(Color.secondary)
-                                }
-
-                                if isFullPayoffTx {
-                                    Text("Liquidação Planejada (Quitação Total)")
-                                        .font(.system(size: 9, weight: .heavy))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(Color(hex: "#10B981").opacity(0.22)))
-                                        .foregroundStyle(Color(hex: "#10B981"))
-                                } else if projStatus == .pendingAmortization {
-                                    Text("Amortização Planejada")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(Color(hex: "#8B5CF6").opacity(0.18)))
-                                        .foregroundStyle(Color(hex: "#8B5CF6"))
-                                } else if isShadowed {
-                                    Text("Suprimida pelo Plano (R$ 0,00)")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(Color(hex: "#10B981").opacity(0.16)))
-                                        .foregroundStyle(Color(hex: "#10B981"))
-                                } else if transaction.needsReview == true {
-                                    Text("Revisar")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color(hex: "#6366F1").opacity(0.20)))
-                                        .foregroundStyle(Color(hex: "#6366F1"))
-                                } else if !transaction.isPaid {
-                                    Text("Pendente")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color(hex: "#F59E0B").opacity(0.18)))
-                                        .foregroundStyle(Color(hex: "#F59E0B"))
-                                }
-                            }
-
-                            if let breakdown = correctionBreakdown {
-                                if let confirmed = breakdown.confirmedRealCorrectionAmount, transaction.isPaid {
-                                    Text("Base: \(AppFormatters.currency(breakdown.baseRegisteredAmount)) • Juros/Correção Efetivada: +\(AppFormatters.currency(confirmed))")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(Color(hex: "#10B981"))
-                                        .lineLimit(1)
-                                } else {
-                                    Text("Base: \(AppFormatters.currency(breakdown.baseRegisteredAmount)) • Projeção (+\(breakdown.futureMonthStep)m): +\(AppFormatters.currency(breakdown.projectedCorrectionAmount))")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(Color(hex: "#F59E0B"))
-                                        .lineLimit(1)
-                                }
+                            if let acc {
+                                Text(acc.name)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Color.secondary)
+                                    .lineLimit(1)
+                            } else if let card, transaction.isCreditCardExpense {
+                                Text("💳 \(card.name)")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(Color(hex: card.colorHex))
+                                    .lineLimit(1)
                             }
                         }
-
-                        Spacer(minLength: 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
                         VStack(alignment: .trailing, spacing: 4) {
                             Text(AppFormatters.currency(effectiveAmount))
                                 .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                .lineLimit(1)
                                 .foregroundStyle(
                                     isShadowed
                                         ? Color(hex: "#10B981")
@@ -886,6 +809,7 @@ public struct TransactionRow: View {
                                     .font(.system(size: 10, design: .monospaced))
                                     .strikethrough(true, color: .secondary)
                                     .foregroundStyle(Color.secondary)
+                                    .lineLimit(1)
                             } else if transaction.isCreditCardExpense {
                                 let invStatus: CreditCardInvoiceStatus = {
                                     if let cardId = transaction.creditCardId, let ymKey = transaction.creditCardInvoiceYearMonthKey {
@@ -896,6 +820,7 @@ public struct TransactionRow: View {
                                 }()
                                 Text("Na Fatura (\(invStatus.rawValue))")
                                     .font(.system(size: 10, weight: .bold))
+                                    .lineLimit(1)
                                     .foregroundStyle(Color(hex: invStatus.colorHex))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
@@ -922,6 +847,7 @@ public struct TransactionRow: View {
                                             .font(.system(size: 10, weight: .bold))
                                         Text(labelText)
                                             .font(.system(size: 11, weight: .bold))
+                                            .lineLimit(1)
                                     }
                                     .foregroundStyle(isPaid ? Color(hex: "#10B981") : .white)
                                     .padding(.horizontal, 9)
@@ -937,12 +863,119 @@ public struct TransactionRow: View {
                             if let rb = runningBalance {
                                 Text("Saldo: \(AppFormatters.currency(rb))")
                                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .lineLimit(1)
                                     .foregroundStyle(rb < -0.005 ? Color(hex: "#EF4444") : Color.secondary)
                             }
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+
+                    // Faixa de Badges em largura total com quebra automática (sem esmagar texto)
+                    let hasBadges = (transaction.isCreditCardExpense && transaction.creditCardInvoiceYearMonthKey != nil)
+                        || transaction.isCreditCardInvoicePayment
+                        || transaction.installmentBadge != nil
+                        || isFullPayoffTx
+                        || projStatus == .pendingAmortization
+                        || isShadowed
+                        || transaction.needsReview == true
+                        || !transaction.isPaid
+
+                    if hasBadges {
+                        BadgeFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                            if transaction.isCreditCardExpense, let ymKey = transaction.creditCardInvoiceYearMonthKey {
+                                let comps = CreditCardEngine.yearMonthComponents(fromKey: ymKey)
+                                Text("Fatura \(CreditCardEngine.shortInvoiceLabel(year: comps.year, month: comps.month, calendar: store.calendar))")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(Color(hex: "#6366F1").opacity(0.16)))
+                                    .foregroundStyle(Color(hex: "#6366F1"))
+                            } else if transaction.isCreditCardInvoicePayment {
+                                Text("Pagamento de Fatura")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(Color(hex: "#6366F1").opacity(0.16)))
+                                    .foregroundStyle(Color(hex: "#6366F1"))
+                            }
+
+                            if let badge = transaction.installmentBadge {
+                                Text(badge)
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                                    .foregroundStyle(Color.secondary)
+                            }
+
+                            if isFullPayoffTx {
+                                Text("Liquidação Planejada (Quitação Total)")
+                                    .font(.system(size: 9.5, weight: .heavy))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(Color(hex: "#10B981").opacity(0.22)))
+                                    .foregroundStyle(Color(hex: "#10B981"))
+                            } else if projStatus == .pendingAmortization {
+                                Text("Amortização Planejada")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(Color(hex: "#8B5CF6").opacity(0.18)))
+                                    .foregroundStyle(Color(hex: "#8B5CF6"))
+                            } else if isShadowed {
+                                Text("Suprimida pelo Plano (R$ 0,00)")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(Color(hex: "#10B981").opacity(0.16)))
+                                    .foregroundStyle(Color(hex: "#10B981"))
+                            } else if transaction.needsReview == true {
+                                Text("Revisar")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(Color(hex: "#6366F1").opacity(0.20)))
+                                    .foregroundStyle(Color(hex: "#6366F1"))
+                            } else if !transaction.isPaid {
+                                Text("Pendente")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Capsule().fill(Color(hex: "#F59E0B").opacity(0.18)))
+                                    .foregroundStyle(Color(hex: "#F59E0B"))
+                            }
+                        }
+                    }
+
+                    if let breakdown = correctionBreakdown {
+                        if let confirmed = breakdown.confirmedRealCorrectionAmount, transaction.isPaid {
+                            Text("Base: \(AppFormatters.currency(breakdown.baseRegisteredAmount)) • Juros/Correção Efetivada: +\(AppFormatters.currency(confirmed))")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(hex: "#10B981"))
+                                .lineLimit(2)
+                        } else {
+                            Text("Base: \(AppFormatters.currency(breakdown.baseRegisteredAmount)) • Projeção (+\(breakdown.futureMonthStep)m): +\(AppFormatters.currency(breakdown.projectedCorrectionAmount))")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(hex: "#F59E0B"))
+                                .lineLimit(2)
+                        }
+                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -1041,6 +1074,58 @@ public struct TransactionRow: View {
             }
         }
         .opacity(isBulkSelectionMode && !isEligibleForBulk ? 0.55 : 1.0)
+    }
+}
+
+/// Layout em fluxo horizontal com quebra de linha automática para badges sem achatamento.
+private struct BadgeFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + size.width > maxWidth {
+                currentX = 0
+                currentY += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            usedWidth = max(usedWidth, currentX + size.width)
+            currentX += size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+
+        return CGSize(
+            width: maxWidth.isFinite ? maxWidth : usedWidth,
+            height: currentY + rowHeight
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
+                currentX = bounds.minX
+                currentY += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: currentX, y: currentY),
+                proposal: ProposedViewSize(size)
+            )
+            currentX += size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 
