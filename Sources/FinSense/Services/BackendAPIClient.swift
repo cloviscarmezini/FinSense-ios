@@ -9,6 +9,7 @@ public final class BackendAPIClient {
     private let session: URLSession
     private let stateLock = NSLock()
     private var lastSuccessfulContactAt: Date = .distantPast
+    private var lastWarmUpAttemptAt: Date = .distantPast
     public var bearerToken: String? = nil
     public var tokenRenewer: (() async -> String?)? = nil
 
@@ -35,22 +36,28 @@ public final class BackendAPIClient {
         if baseURL.contains("localhost") || baseURL.contains("127.0.0.1") {
             return false
         }
+        let now = Date()
         stateLock.lock()
-        let elapsed = Date().timeIntervalSince(lastSuccessfulContactAt)
+        let sinceContact = now.timeIntervalSince(lastSuccessfulContactAt)
+        let sinceWarmUp = now.timeIntervalSince(lastWarmUpAttemptAt)
+        let should = sinceContact > 240.0 && sinceWarmUp > 240.0
+        if should {
+            lastWarmUpAttemptAt = now
+        }
         stateLock.unlock()
-        return elapsed > 240.0
+        return should
     }
 
-    /// Lightweight cold-start wake-up ping for serverless backends (e.g. Cloud Run) before heavy uploads.
+    /// Lightweight one-shot cold-start wake-up ping for serverless backends before large uploads.
     public func warmUpIfNeeded(baseURL: String) async {
         guard shouldWarmUp(baseURL: baseURL),
               let url = URL(string: "\(baseURL)/health") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
-        req.timeoutInterval = 20.0
+        req.timeoutInterval = 6.0
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let (_, httpRes) = try? await executeDataWithRetry(for: req, maxRetries: 1),
+        if let (_, httpRes) = try? await executeDataWithRetry(for: req, maxRetries: 0),
            (200...299).contains(httpRes.statusCode) {
             markSuccessfulContact()
         }
@@ -152,7 +159,6 @@ public final class BackendAPIClient {
         requestPayload: SyncPushPullRequest,
         token: String? = nil
     ) async throws -> SyncPushPullResponse {
-        await warmUpIfNeeded(baseURL: baseURL)
         guard let url = URL(string: "\(baseURL)/sync/push-pull") else {
             throw URLError(.badURL)
         }
@@ -173,6 +179,9 @@ public final class BackendAPIClient {
         encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.dateEncodingStrategy = .iso8601
         let rawBody = try encoder.encode(requestPayload)
+        if rawBody.count > 16_384 {
+            await warmUpIfNeeded(baseURL: baseURL)
+        }
         if rawBody.count > 2048, let compressed = Self.gzipCompress(rawBody), compressed.count < rawBody.count {
             req.httpBody = compressed
             req.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
