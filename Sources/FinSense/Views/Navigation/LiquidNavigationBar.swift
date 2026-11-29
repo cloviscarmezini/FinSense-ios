@@ -177,12 +177,12 @@ public struct PeriodNavigatorBar: View {
 
     public init(
         title: String,
-        isCurrentPeriod: Bool,
-        showJumpToToday: Bool = true,
+        isCurrentPeriod: Bool = true,
+        showJumpToToday: Bool = false,
         onPrevious: @escaping () -> Void,
         onNext: @escaping () -> Void,
         onSelectPeriod: @escaping () -> Void,
-        onJumpToToday: @escaping () -> Void
+        onJumpToToday: @escaping () -> Void = {}
     ) {
         self.title = title
         self.isCurrentPeriod = isCurrentPeriod
@@ -244,21 +244,6 @@ public struct PeriodNavigatorBar: View {
                     .background(Circle().fill(Color.primary.opacity(0.08)))
             }
             .buttonStyle(.plain)
-
-            if showJumpToToday && !isCurrentPeriod {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onJumpToToday()
-                } label: {
-                    Text("Hoje")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Color(hex: "#0284C7"))
-                        .frame(height: 38)
-                        .padding(.horizontal, 14)
-                        .background(Capsule().fill(Color(hex: "#0284C7").opacity(0.14)))
-                }
-                .buttonStyle(.plain)
-            }
         }
         .padding(.horizontal, 20)
     }

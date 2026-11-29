@@ -51,6 +51,11 @@ public struct TransactionsListView: View {
         let summary: CreditCardInvoiceSummary
     }
 
+    private struct CreditCardInvoiceCacheKey: Hashable {
+        let cardId: UUID
+        let yearMonthKey: Int
+    }
+
     @State private var selectedFilter: TransactionFilterTab = .all
     @AppStorage("extrato_sort_order") private var sortOrderRaw: String = ExtratoSortOrder.dateDescending.rawValue
     @State private var selectedCategoryFilter: UUID? = nil
@@ -58,9 +63,9 @@ public struct TransactionsListView: View {
     @State private var selectedCreditCardFilter: UUID? = nil
     @State private var onlyNeedsReviewFilter: Bool = false
     @State private var isFilterSheetPresented: Bool = false
-    @State private var isHeaderCollapsed: Bool = false
     @State private var searchText: String = ""
     @State private var isSearchVisible: Bool = false
+    @FocusState private var isSearchFieldFocused: Bool
     @State private var isAddSheetPresented: Bool = false
     @State private var isMonthPickerPresented: Bool = false
     @State private var editingTransaction: FinancialTransaction? = nil
@@ -83,13 +88,18 @@ public struct TransactionsListView: View {
     }
 
     public var body: some View {
-        NavigationStack {
+        let groupedDays = filteredGroupedDays
+        let intraAnalysis = store.buildIntraMonthCashFlowAnalysis(for: store.selectedMonth)
+        let invoiceStatusMap = precomputedInvoiceStatusMap(for: groupedDays)
+        let pendingVisible = pendingTransactions(in: groupedDays)
+
+        return NavigationStack {
             ZStack {
                 LiquidColors.background(for: .dark)
                     .ignoresSafeArea()
 
-                VStack(spacing: 12) {
-                    // Header de Navegação e Seletor de Mês (sempre visíveis no topo)
+                VStack(spacing: 8) {
+                    // Cabeçalho fixo enxuto: Título, Ações e Navegação de Mês
                     LiquidNavigationBar(
                         syncService: syncService,
                         title: "Extrato",
@@ -106,107 +116,52 @@ public struct TransactionsListView: View {
                         showJumpToToday: false,
                         onPrevious: { store.changeMonth(by: -1) },
                         onNext: { store.changeMonth(by: 1) },
-                        onSelectPeriod: { isMonthPickerPresented = true },
-                        onJumpToToday: { store.selectedMonth = Date() }
+                        onSelectPeriod: { isMonthPickerPresented = true }
                     )
-
-                    // Bloco retrátil estilo Gmail (cards Saldo em contas / Balanço do mês até Ordenação e Filtros)
-                    if !isHeaderCollapsed {
-                        VStack(spacing: 12) {
-                            // Cards de Resumo Rápido do Filtro
-                            filterSummaryCards
-
-                            // Alerta de Descasamento de Caixa (Vale Intramês em 2 Níveis)
-                            let intraAnalysisHeader = store.buildIntraMonthCashFlowAnalysis(for: store.selectedMonth)
-                            if intraAnalysisHeader.alertLevel != .none && !store.isMonthPriorToCurrent(store.selectedMonth) {
-                                let isConfirmed = intraAnalysisHeader.alertLevel == .confirmedDeficit
-                                let bannerColorHex = isConfirmed ? "#EF4444" : "#F59E0B"
-                                HStack(spacing: 10) {
-                                    Image(systemName: isConfirmed ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(Color(hex: bannerColorHex))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(
-                                            isConfirmed
-                                                ? (intraAnalysisHeader.isTemporaryTrough ? "Vale de caixa intramês" : "Falta de caixa confirmada")
-                                                : "Possibilidade de caixa negativo"
-                                        )
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(Color(hex: bannerColorHex))
-                                        Text(intraAnalysisHeader.alertSummaryText ?? "Faltará saldo no período")
-                                            .font(.system(size: 10.5, weight: .medium))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    IntraMonthSparklineView(analysis: intraAnalysisHeader, height: 22)
-                                        .frame(width: 85)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12)
-                                        .fill(Color(hex: bannerColorHex).opacity(0.10))
-                                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: bannerColorHex).opacity(0.32), lineWidth: 0.9))
-                                )
-                                .padding(.horizontal, 20)
-                            }
-
-                            // Pílulas Deslizantes de Filtro (Scroll horizontal para nunca achatar)
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(TransactionFilterTab.allCases) { tab in
-                                        Button {
-                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                            withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
-                                                selectedFilter = tab
-                                            }
-                                        } label: {
-                                            Text(tab.rawValue)
-                                                .font(.system(size: 13, weight: selectedFilter == tab ? .bold : .medium))
-                                                .foregroundStyle(selectedFilter == tab ? .white : Color.primary)
-                                                .fixedSize(horizontal: true, vertical: false)
-                                                .padding(.horizontal, 14)
-                                                .padding(.vertical, 7)
-                                                .background {
-                                                    if selectedFilter == tab {
-                                                        Capsule()
-                                                            .fill(Color(hex: "#0284C7"))
-                                                    } else {
-                                                        Capsule()
-                                                            .fill(.ultraThinMaterial)
-                                                            .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 0.8))
-                                                    }
-                                                }
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                                .padding(.horizontal, 20)
-                            }
-
-                            // Ordenação (persistente) e Filtros Diversos (resetam ao sair do Extrato)
-                            sortAndFiltersBar
-                        }
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
-                    let intraAnalysis = store.buildIntraMonthCashFlowAnalysis(for: store.selectedMonth)
 
                     // Barra de Seleção em Massa (ativada ao segurar uma transação)
                     if isBulkSelectionMode {
-                        bulkSelectionHeaderBar
+                        bulkSelectionHeaderBar(visiblePending: pendingVisible)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
 
-                    // Campo de Busca (revelado ao puxar a tela para baixo)
+                    // Campo de Busca (ativado pelo botão de busca e fixado enquanto ativo)
                     if isSearchVisible || !searchText.isEmpty {
                         searchBarView
-                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .transition(.opacity)
                     }
 
-                    // Lista Nativa de Transações (scroll vertical 100% fluido + swipeActions nativo)
+                    // Lista Nativa Única (resumo, alerta, filtros e transações rolam juntos sem solavancos)
                     List {
-                        if filteredGroupedDays.isEmpty {
+                        Section {
+                            filterSummaryCards
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
+
+                            if intraAnalysis.alertLevel != .none && !store.isMonthPriorToCurrent(store.selectedMonth) {
+                                intraMonthAlertBanner(intraAnalysis)
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                                    .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 4, trailing: 20))
+                            }
+
+                            VStack(spacing: 10) {
+                                Picker("Tipo de lançamento", selection: $selectedFilter) {
+                                    ForEach(TransactionFilterTab.allCases) { tab in
+                                        Text(tab.rawValue).tag(tab)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+
+                                sortAndFiltersBar
+                            }
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
+                        }
+
+                        if groupedDays.isEmpty {
                             VStack(spacing: 12) {
                                 Image(systemName: "tray.fill")
                                     .font(.system(size: 40))
@@ -216,18 +171,26 @@ public struct TransactionsListView: View {
                                     .foregroundStyle(Color.secondary)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 60)
+                            .padding(.top, 48)
                             .padding(.bottom, 72)
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                         } else {
-                            ForEach(filteredGroupedDays, id: \.date) { group in
+                            ForEach(groupedDays, id: \.date) { group in
                                 Section {
                                     ForEach(group.transactions) { tx in
+                                        let cachedInvStatus: CreditCardInvoiceStatus? = {
+                                            guard tx.isCreditCardExpense,
+                                                  let cardId = tx.creditCardId,
+                                                  let ymKey = tx.creditCardInvoiceYearMonthKey else { return nil }
+                                            return invoiceStatusMap[CreditCardInvoiceCacheKey(cardId: cardId, yearMonthKey: ymKey)]
+                                        }()
+
                                         TransactionRow(
                                             transaction: tx,
                                             store: store,
                                             intraMonthAnalysis: intraAnalysis,
+                                            precomputedInvoiceStatus: cachedInvStatus,
                                             isBulkSelectionMode: isBulkSelectionMode,
                                             isSelected: selectedTransactionIds.contains(tx.id),
                                             onTap: {
@@ -302,42 +265,15 @@ public struct TransactionsListView: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
                     .environment(\.defaultMinListRowHeight, 1)
-                    .background(
-                        ListScrollDirectionObserver(
-                            onScrollDown: {
-                                guard !isHeaderCollapsed else { return }
-                                withAnimation(.easeInOut(duration: 0.22)) {
-                                    isHeaderCollapsed = true
-                                }
-                            },
-                            onScrollUp: {
-                                guard isHeaderCollapsed else { return }
-                                withAnimation(.easeInOut(duration: 0.22)) {
-                                    isHeaderCollapsed = false
-                                }
-                            },
-                            onPullDownAtTop: {
-                                guard !isSearchVisible else { return }
-                                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                                    isSearchVisible = true
-                                }
-                            },
-                            onScrolledAwayFromTop: {
-                                guard isSearchVisible, searchText.isEmpty else { return }
-                                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                                    isSearchVisible = false
-                                }
-                            }
-                        )
-                    )
                 }
 
                 // Barra Flutuante de Confirmação em Massa
                 if isBulkSelectionMode {
                     VStack {
                         Spacer()
-                        bulkSelectionBottomBar
+                        bulkSelectionBottomBar(visiblePending: pendingVisible)
                     }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -432,7 +368,7 @@ public struct TransactionsListView: View {
         }
     }
 
-    // MARK: - Barra de Busca Retrátil
+    // MARK: - Barra de Busca
     private var searchBarView: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
@@ -441,6 +377,7 @@ public struct TransactionsListView: View {
 
             TextField("Buscar por nome, conta ou valor...", text: $searchText)
                 .font(.system(size: 14))
+                .focused($isSearchFieldFocused)
 
             if !searchText.isEmpty {
                 Button {
@@ -453,7 +390,8 @@ public struct TransactionsListView: View {
                 .buttonStyle(.plain)
             } else if isSearchVisible {
                 Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    isSearchFieldFocused = false
+                    withAnimation(.easeOut(duration: 0.18)) {
                         isSearchVisible = false
                     }
                 } label: {
@@ -474,7 +412,7 @@ public struct TransactionsListView: View {
         .padding(.horizontal, 20)
     }
 
-    // MARK: - Cards Resumo do Filtro
+    // MARK: - Card Unificado de Resumo do Filtro
     private var filterSummaryCards: some View {
         let summary = store.buildUnifiedFinancialKPISummary(referenceDate: store.selectedMonth, isAnnual: false)
 
@@ -503,36 +441,71 @@ public struct TransactionsListView: View {
             }
         }()
 
-        return HStack(spacing: 12) {
-            summaryMiniCard(title: leftTitle, amount: leftAmount, colorHex: leftColor, icon: leftIcon)
-            summaryMiniCard(title: rightTitle, amount: rightAmount, colorHex: rightColor, icon: rightIcon)
+        return LiquidGlassCard(cornerRadius: 16, padding: 12) {
+            HStack(spacing: 12) {
+                summaryMetricColumn(title: leftTitle, amount: leftAmount, colorHex: leftColor, icon: leftIcon)
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.12))
+                    .frame(width: 1, height: 32)
+
+                summaryMetricColumn(title: rightTitle, amount: rightAmount, colorHex: rightColor, icon: rightIcon)
+            }
         }
-        .padding(.horizontal, 20)
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: selectedFilter)
     }
 
-    private func summaryMiniCard(title: String, amount: Double, colorHex: String, icon: String) -> some View {
-        LiquidGlassCard(cornerRadius: 16, padding: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 5) {
-                    Image(systemName: icon)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color(hex: colorHex))
-                    Text(title)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.secondary)
-                        .lineLimit(1)
-                }
-
-                Text(AppFormatters.currency(amount))
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.primary)
+    private func summaryMetricColumn(title: String, amount: Double, colorHex: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Color(hex: colorHex))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .monospacedDigit()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(AppFormatters.currency(amount))
+                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .monospacedDigit()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func intraMonthAlertBanner(_ analysis: IntraMonthCashFlowAnalysis) -> some View {
+        let isConfirmed = analysis.alertLevel == .confirmedDeficit
+        let bannerColorHex = isConfirmed ? "#EF4444" : "#F59E0B"
+        return HStack(spacing: 10) {
+            Image(systemName: isConfirmed ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Color(hex: bannerColorHex))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(
+                    isConfirmed
+                        ? (analysis.isTemporaryTrough ? "Vale de caixa intramês" : "Falta de caixa confirmada")
+                        : "Possibilidade de caixa negativo"
+                )
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(Color(hex: bannerColorHex))
+                Text(analysis.alertSummaryText ?? "Faltará saldo no período")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            IntraMonthSparklineView(analysis: analysis, height: 22)
+                .frame(width: 85)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(hex: bannerColorHex).opacity(0.10))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: bannerColorHex).opacity(0.32), lineWidth: 0.9))
+        )
     }
 
     private var sortOrder: ExtratoSortOrder {
@@ -549,7 +522,7 @@ public struct TransactionsListView: View {
     }
 
     private var sortAndFiltersBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Menu {
                 ForEach(ExtratoSortOrder.allCases) { order in
                     Button {
@@ -584,6 +557,7 @@ public struct TransactionsListView: View {
                         .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 0.8))
                 )
             }
+            .buttonStyle(.borderless)
 
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -598,7 +572,7 @@ public struct TransactionsListView: View {
                         .lineLimit(1)
                 }
                 .foregroundStyle(count > 0 ? .white : Color.primary)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background {
                     if count > 0 {
@@ -610,9 +584,71 @@ public struct TransactionsListView: View {
                     }
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if isSearchVisible || !searchText.isEmpty {
+                    isSearchFieldFocused = false
+                    searchText = ""
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        isSearchVisible = false
+                    }
+                } else {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        isSearchVisible = true
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        isSearchFieldFocused = true
+                    }
+                }
+            } label: {
+                let searchActive = isSearchVisible || !searchText.isEmpty
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(searchActive ? .white : Color.primary)
+                    .frame(width: 34, height: 34)
+                    .background {
+                        if searchActive {
+                            Circle().fill(Color(hex: "#0284C7"))
+                        } else {
+                            Circle()
+                                .fill(.ultraThinMaterial)
+                                .overlay(Circle().stroke(Color.white.opacity(0.2), lineWidth: 0.8))
+                        }
+                    }
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Buscar transações")
         }
-        .padding(.horizontal, 20)
+    }
+
+    private func precomputedInvoiceStatusMap(for groupedDays: [DayGroup]) -> [CreditCardInvoiceCacheKey: CreditCardInvoiceStatus] {
+        var result: [CreditCardInvoiceCacheKey: CreditCardInvoiceStatus] = [:]
+        let invoices = store.creditCardInvoices
+        let referenceNow = store.effectiveCurrentDate
+        let calendar = store.calendar
+
+        for group in groupedDays {
+            for tx in group.transactions where tx.isCreditCardExpense {
+                guard let cardId = tx.creditCardId,
+                      let ymKey = tx.creditCardInvoiceYearMonthKey else { continue }
+                let cacheKey = CreditCardInvoiceCacheKey(cardId: cardId, yearMonthKey: ymKey)
+                if result[cacheKey] != nil { continue }
+                guard let card = store.creditCard(for: cardId) else { continue }
+                let isPaid = invoices.first { $0.creditCardId == cardId && $0.yearMonthKey == ymKey }?.isPaid ?? false
+                let comps = CreditCardEngine.yearMonthComponents(fromKey: ymKey)
+                result[cacheKey] = CreditCardEngine.invoiceStatus(
+                    isPaid: isPaid,
+                    invoiceYear: comps.year,
+                    invoiceMonth: comps.month,
+                    card: card,
+                    referenceNow: referenceNow,
+                    calendar: calendar
+                )
+            }
+        }
+        return result
     }
 
     private struct DayGroup {
@@ -696,10 +732,14 @@ public struct TransactionsListView: View {
 
     // MARK: - Seleção em Massa & Confirmações de Pagamento
 
-    private var visiblePendingTransactions: [FinancialTransaction] {
-        filteredGroupedDays.flatMap(\.transactions).filter {
+    private func pendingTransactions(in groupedDays: [DayGroup]) -> [FinancialTransaction] {
+        groupedDays.flatMap(\.transactions).filter {
             !$0.isPaid && !$0.isCreditCardExpense && store.transactionProjectionStatus(for: $0) != .shadowed
         }
+    }
+
+    private var visiblePendingTransactions: [FinancialTransaction] {
+        pendingTransactions(in: filteredGroupedDays)
     }
 
     private var selectedPendingTransactions: [FinancialTransaction] {
@@ -789,28 +829,29 @@ public struct TransactionsListView: View {
         }
     }
 
-    private var bulkSelectionHeaderBar: some View {
-        HStack(spacing: 10) {
+    private func bulkSelectionHeaderBar(visiblePending: [FinancialTransaction]) -> some View {
+        let selectedInView = visiblePending.filter { selectedTransactionIds.contains($0.id) }
+        return HStack(spacing: 10) {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                let pendingIds = Set(visiblePendingTransactions.map(\.id))
+                let pendingIds = Set(visiblePending.map(\.id))
                 if !pendingIds.isEmpty && pendingIds.isSubset(of: selectedTransactionIds) {
                     selectedTransactionIds.subtract(pendingIds)
                 } else {
                     selectedTransactionIds.formUnion(pendingIds)
                 }
             } label: {
-                let allSelected = !visiblePendingTransactions.isEmpty && Set(visiblePendingTransactions.map(\.id)).isSubset(of: selectedTransactionIds)
+                let allSelected = !visiblePending.isEmpty && Set(visiblePending.map(\.id)).isSubset(of: selectedTransactionIds)
                 Label(allSelected ? "Desmarcar" : "Selecionar Pendentes", systemImage: allSelected ? "checkmark.circle.fill" : "checklist")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color(hex: "#0284C7"))
             }
             .buttonStyle(.plain)
-            .disabled(visiblePendingTransactions.isEmpty)
+            .disabled(visiblePending.isEmpty)
 
             Spacer()
 
-            Text("\(selectedPendingTransactions.count) selecionada(s)")
+            Text("\(selectedInView.count) selecionada(s)")
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(Color.secondary)
 
@@ -839,14 +880,16 @@ public struct TransactionsListView: View {
         .padding(.horizontal, 20)
     }
 
-    private var bulkSelectionBottomBar: some View {
-        let count = selectedPendingTransactions.count
+    private func bulkSelectionBottomBar(visiblePending: [FinancialTransaction]) -> some View {
+        let selectedInView = visiblePending.filter { selectedTransactionIds.contains($0.id) }
+        let count = selectedInView.count
+        let total = selectedInView.reduce(0.0) { $0 + store.effectiveTransactionAmount(for: $1) }
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(count) pendente(s)")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(Color.primary)
-                Text(AppFormatters.currency(selectedPendingTotalAmount))
+                Text(AppFormatters.currency(total))
                     .font(.system(size: 14, weight: .bold, design: .monospaced))
                     .foregroundStyle(Color(hex: "#10B981"))
             }
@@ -885,8 +928,9 @@ public struct TransactionsListView: View {
 
 public struct TransactionRow: View {
     public let transaction: FinancialTransaction
-    @ObservedObject public var store: FinancialDataStore
+    public let store: FinancialDataStore
     public var intraMonthAnalysis: IntraMonthCashFlowAnalysis? = nil
+    public var precomputedInvoiceStatus: CreditCardInvoiceStatus? = nil
     public var isBulkSelectionMode: Bool = false
     public var isSelected: Bool = false
     public var onTap: () -> Void
@@ -1009,6 +1053,9 @@ public struct TransactionRow: View {
                                     .lineLimit(1)
                             } else if transaction.isCreditCardExpense {
                                 let invStatus: CreditCardInvoiceStatus = {
+                                    if let precomputedInvoiceStatus {
+                                        return precomputedInvoiceStatus
+                                    }
                                     if let cardId = transaction.creditCardId, let ymKey = transaction.creditCardInvoiceYearMonthKey {
                                         let comps = CreditCardEngine.yearMonthComponents(fromKey: ymKey)
                                         return store.invoiceSummary(for: cardId, year: comps.year, month: comps.month)?.status ?? .open
@@ -1323,187 +1370,6 @@ public struct ExtratoFiltersSheet: View {
     }
 }
 
-// MARK: - Observador KVO Nativo de Direção do Scroll no List (Estilo Gmail)
-
-private struct ListScrollDirectionObserver: UIViewRepresentable {
-    let onScrollDown: () -> Void
-    let onScrollUp: () -> Void
-    let onPullDownAtTop: () -> Void
-    let onScrolledAwayFromTop: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            onScrollDown: onScrollDown,
-            onScrollUp: onScrollUp,
-            onPullDownAtTop: onPullDownAtTop,
-            onScrolledAwayFromTop: onScrolledAwayFromTop
-        )
-    }
-
-    func makeUIView(context: Context) -> HostView {
-        let view = HostView(frame: .zero)
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        view.onAttach = { [weak coordinator = context.coordinator] host in
-            coordinator?.attachIfNeeded(from: host)
-        }
-        return view
-    }
-
-    func updateUIView(_ uiView: HostView, context: Context) {
-        context.coordinator.onScrollDown = onScrollDown
-        context.coordinator.onScrollUp = onScrollUp
-        context.coordinator.onPullDownAtTop = onPullDownAtTop
-        context.coordinator.onScrolledAwayFromTop = onScrolledAwayFromTop
-        context.coordinator.attachIfNeeded(from: uiView)
-    }
-
-    final class HostView: UIView {
-        var onAttach: ((UIView) -> Void)?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            guard window != nil else { return }
-            onAttach?(self)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                guard let self, self.window != nil else { return }
-                self.onAttach?(self)
-            }
-        }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            guard window != nil else { return }
-            onAttach?(self)
-        }
-    }
-
-    final class Coordinator: NSObject {
-        var onScrollDown: () -> Void
-        var onScrollUp: () -> Void
-        var onPullDownAtTop: () -> Void
-        var onScrolledAwayFromTop: () -> Void
-
-        private weak var observedScrollView: UIScrollView?
-        private var observation: NSKeyValueObservation?
-        private var previousY: CGFloat = 0
-        private var anchorY: CGFloat = 0
-        private var isMovingDown: Bool? = nil
-        private var cooldownUntil: Date = .distantPast
-
-        init(
-            onScrollDown: @escaping () -> Void,
-            onScrollUp: @escaping () -> Void,
-            onPullDownAtTop: @escaping () -> Void,
-            onScrolledAwayFromTop: @escaping () -> Void
-        ) {
-            self.onScrollDown = onScrollDown
-            self.onScrollUp = onScrollUp
-            self.onPullDownAtTop = onPullDownAtTop
-            self.onScrolledAwayFromTop = onScrolledAwayFromTop
-        }
-
-        deinit {
-            observation?.invalidate()
-        }
-
-        func attachIfNeeded(from view: UIView) {
-            guard observedScrollView == nil else { return }
-            guard let scrollView = findListScrollView(from: view) else { return }
-            observedScrollView = scrollView
-            let initialY = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-            previousY = initialY
-            anchorY = initialY
-
-            observation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
-                guard let self else { return }
-                let y = sv.contentOffset.y + sv.adjustedContentInset.top
-                self.handleOffsetUpdate(y: y, isUserScrolling: sv.isDragging || sv.isTracking || sv.isDecelerating)
-            }
-        }
-
-        private func handleOffsetUpdate(y: CGFloat, isUserScrolling: Bool) {
-            let step = y - previousY
-            previousY = y
-
-            if abs(step) < 0.5 {
-                return
-            }
-
-            // Pull-down para revelar busca no topo
-            if y < -28 {
-                DispatchQueue.main.async { self.onPullDownAtTop() }
-            } else if y > 60 {
-                DispatchQueue.main.async { self.onScrolledAwayFromTop() }
-            }
-
-            if Date() < cooldownUntil {
-                anchorY = y
-                return
-            }
-
-            guard isUserScrolling || y <= 2 else {
-                anchorY = y
-                return
-            }
-
-            if step > 0 {
-                // Movendo para baixo (conteúdo subindo)
-                if isMovingDown != true {
-                    isMovingDown = true
-                    anchorY = y - step
-                }
-                if y > 18 && (y - anchorY) >= 18 {
-                    cooldownUntil = Date().addingTimeInterval(0.28)
-                    anchorY = y
-                    DispatchQueue.main.async { self.onScrollDown() }
-                }
-            } else if step < 0 {
-                // Movendo para cima (voltando para o topo)
-                if isMovingDown != false {
-                    isMovingDown = false
-                    anchorY = y - step
-                }
-                if y <= 4 || (anchorY - y) >= 14 {
-                    cooldownUntil = Date().addingTimeInterval(0.28)
-                    anchorY = y
-                    DispatchQueue.main.async { self.onScrollUp() }
-                }
-            }
-        }
-
-        private func findListScrollView(from view: UIView) -> UIScrollView? {
-            var current: UIView? = view
-            for _ in 0..<4 {
-                guard let parent = current?.superview else { break }
-                if let found = breadthFirstVerticalScrollView(in: parent) {
-                    return found
-                }
-                current = parent
-            }
-            return nil
-        }
-
-        private func breadthFirstVerticalScrollView(in root: UIView) -> UIScrollView? {
-            var queue: [UIView] = root.subviews
-            var fallback: UIScrollView? = nil
-            while !queue.isEmpty {
-                let node = queue.removeFirst()
-                if node is UICollectionView || node is UITableView {
-                    return node as? UIScrollView
-                }
-                if let sv = node as? UIScrollView, !(node is UITextView) {
-                    if sv.bounds.height > 150 {
-                        fallback = fallback ?? sv
-                    }
-                }
-                queue.append(contentsOf: node.subviews)
-            }
-            return fallback
-        }
-    }
-}
-
 // MARK: - Modal para Confirmar Valor Real Final de Parcela com Correção Projetada (Caixa TP)
 
 public struct ConfirmInstallmentPaymentModalSheet: View {
@@ -1628,13 +1494,5 @@ public struct ConfirmInstallmentPaymentModalSheet: View {
                 }
             }
         }
-    }
-}
-
-// MARK: - PreferenceKey para detecção de Scroll Down
-private struct ScrollOffsetPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
     }
 }
