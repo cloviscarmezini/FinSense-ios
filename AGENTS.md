@@ -47,7 +47,7 @@ FinSense-ios (Mobile App)
 │       ├── Dashboard/
 │       │   └── DashboardView.swift    # Resumo executivo, carrossel de faturas e grid de KPIs
 │       ├── Transactions/
-│       │   └── TransactionsListView.swift # Extrato com pílulas de filtro, badge Revisar e swipe
+│       │   └── TransactionsListView.swift # Extrato com cabeçalho retrátil ao scroll, ordenação persistida, filtros modais e swipe
 │       ├── CreditCards/
 │       │   └── CreditCardsListView.swift  # Lista de cartões, faturas abertas/fechadas e pagamento
 │       ├── Contracts/

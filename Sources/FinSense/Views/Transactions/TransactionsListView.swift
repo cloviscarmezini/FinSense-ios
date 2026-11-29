@@ -59,8 +59,6 @@ public struct TransactionsListView: View {
     @State private var onlyNeedsReviewFilter: Bool = false
     @State private var isFilterSheetPresented: Bool = false
     @State private var isHeaderCollapsed: Bool = false
-    @State private var lastScrollOffset: CGFloat = 0
-    @State private var headerToggleCooldownUntil: Date = .distantPast
     @State private var searchText: String = ""
     @State private var isSearchVisible: Bool = false
     @State private var isAddSheetPresented: Bool = false
@@ -91,30 +89,30 @@ public struct TransactionsListView: View {
                     .ignoresSafeArea()
 
                 VStack(spacing: 12) {
+                    // Header de Navegação e Seletor de Mês (sempre visíveis no topo)
+                    LiquidNavigationBar(
+                        syncService: syncService,
+                        title: "Extrato",
+                        subtitle: nil,
+                        trailingIcon: "plus"
+                    ) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        isAddSheetPresented = true
+                    }
+
+                    PeriodNavigatorBar(
+                        title: AppFormatters.monthYear(store.selectedMonth),
+                        isCurrentPeriod: store.isInMonth(Date(), monthReference: store.selectedMonth),
+                        showJumpToToday: false,
+                        onPrevious: { store.changeMonth(by: -1) },
+                        onNext: { store.changeMonth(by: 1) },
+                        onSelectPeriod: { isMonthPickerPresented = true },
+                        onJumpToToday: { store.selectedMonth = Date() }
+                    )
+
+                    // Bloco retrátil estilo Gmail (cards Saldo em contas / Balanço do mês até Ordenação e Filtros)
                     if !isHeaderCollapsed {
                         VStack(spacing: 12) {
-                            // Header de Navegação
-                            LiquidNavigationBar(
-                                syncService: syncService,
-                                title: "Extrato",
-                                subtitle: nil,
-                                trailingIcon: "plus"
-                            ) {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                isAddSheetPresented = true
-                            }
-
-                            // Seletor e Navegação de Mês (sem botão "Hoje" para manter largura confortável)
-                            PeriodNavigatorBar(
-                                title: AppFormatters.monthYear(store.selectedMonth),
-                                isCurrentPeriod: store.isInMonth(Date(), monthReference: store.selectedMonth),
-                                showJumpToToday: false,
-                                onPrevious: { store.changeMonth(by: -1) },
-                                onNext: { store.changeMonth(by: 1) },
-                                onSelectPeriod: { isMonthPickerPresented = true },
-                                onJumpToToday: { store.selectedMonth = Date() }
-                            )
-
                             // Cards de Resumo Rápido do Filtro
                             filterSummaryCards
 
@@ -306,36 +304,32 @@ public struct TransactionsListView: View {
                     .scrollContentBackground(.hidden)
                     .environment(\.defaultMinListRowHeight, 1)
                     .background(
-                        ListScrollOffsetObserver { contentOffsetY in
-                            let delta = contentOffsetY - lastScrollOffset
-                            lastScrollOffset = contentOffsetY
-
-                            // Pull-down no topo revela a barra de busca
-                            if contentOffsetY < -28 && !isSearchVisible {
+                        ListScrollDirectionObserver(
+                            onScrollDown: {
+                                guard !isHeaderCollapsed else { return }
+                                withAnimation(.easeInOut(duration: 0.22)) {
+                                    isHeaderCollapsed = true
+                                }
+                            },
+                            onScrollUp: {
+                                guard isHeaderCollapsed else { return }
+                                withAnimation(.easeInOut(duration: 0.22)) {
+                                    isHeaderCollapsed = false
+                                }
+                            },
+                            onPullDownAtTop: {
+                                guard !isSearchVisible else { return }
                                 withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                                     isSearchVisible = true
                                 }
-                            } else if contentOffsetY > 60 && isSearchVisible && searchText.isEmpty {
+                            },
+                            onScrolledAwayFromTop: {
+                                guard isSearchVisible, searchText.isEmpty else { return }
                                 withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                                     isSearchVisible = false
                                 }
                             }
-
-                            guard Date() > headerToggleCooldownUntil else { return }
-                            // Scrollando para baixo (contentOffsetY aumentando): oculta o header inteiro
-                            if delta > 12 && contentOffsetY > 24 && !isHeaderCollapsed {
-                                headerToggleCooldownUntil = Date().addingTimeInterval(0.32)
-                                withAnimation(.easeInOut(duration: 0.22)) {
-                                    isHeaderCollapsed = true
-                                }
-                            // Scrollando para cima (contentOffsetY diminuindo) em qualquer ponto ou próximo ao topo: exibe o header
-                            } else if (delta < -12 || contentOffsetY <= 8) && isHeaderCollapsed {
-                                headerToggleCooldownUntil = Date().addingTimeInterval(0.32)
-                                withAnimation(.easeInOut(duration: 0.22)) {
-                                    isHeaderCollapsed = false
-                                }
-                            }
-                        }
+                        )
                     )
                 }
 
@@ -1329,39 +1323,84 @@ public struct ExtratoFiltersSheet: View {
     }
 }
 
-// MARK: - Observador KVO Nativo de Scroll do List (Estilo Gmail em qualquer posição da lista)
+// MARK: - Observador KVO Nativo de Direção do Scroll no List (Estilo Gmail)
 
-private struct ListScrollOffsetObserver: UIViewRepresentable {
-    let onOffsetChange: (CGFloat) -> Void
+private struct ListScrollDirectionObserver: UIViewRepresentable {
+    let onScrollDown: () -> Void
+    let onScrollUp: () -> Void
+    let onPullDownAtTop: () -> Void
+    let onScrolledAwayFromTop: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onOffsetChange: onOffsetChange)
+        Coordinator(
+            onScrollDown: onScrollDown,
+            onScrollUp: onScrollUp,
+            onPullDownAtTop: onPullDownAtTop,
+            onScrolledAwayFromTop: onScrolledAwayFromTop
+        )
     }
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: .zero)
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView(frame: .zero)
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
-        DispatchQueue.main.async {
-            context.coordinator.attachIfNeeded(from: view)
+        view.onAttach = { [weak coordinator = context.coordinator] host in
+            coordinator?.attachIfNeeded(from: host)
         }
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.onOffsetChange = onOffsetChange
-        DispatchQueue.main.async {
-            context.coordinator.attachIfNeeded(from: uiView)
+    func updateUIView(_ uiView: HostView, context: Context) {
+        context.coordinator.onScrollDown = onScrollDown
+        context.coordinator.onScrollUp = onScrollUp
+        context.coordinator.onPullDownAtTop = onPullDownAtTop
+        context.coordinator.onScrolledAwayFromTop = onScrolledAwayFromTop
+        context.coordinator.attachIfNeeded(from: uiView)
+    }
+
+    final class HostView: UIView {
+        var onAttach: ((UIView) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            onAttach?(self)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self, self.window != nil else { return }
+                self.onAttach?(self)
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard window != nil else { return }
+            onAttach?(self)
         }
     }
 
     final class Coordinator: NSObject {
-        var onOffsetChange: (CGFloat) -> Void
+        var onScrollDown: () -> Void
+        var onScrollUp: () -> Void
+        var onPullDownAtTop: () -> Void
+        var onScrolledAwayFromTop: () -> Void
+
         private weak var observedScrollView: UIScrollView?
         private var observation: NSKeyValueObservation?
+        private var previousY: CGFloat = 0
+        private var anchorY: CGFloat = 0
+        private var isMovingDown: Bool? = nil
+        private var cooldownUntil: Date = .distantPast
 
-        init(onOffsetChange: @escaping (CGFloat) -> Void) {
-            self.onOffsetChange = onOffsetChange
+        init(
+            onScrollDown: @escaping () -> Void,
+            onScrollUp: @escaping () -> Void,
+            onPullDownAtTop: @escaping () -> Void,
+            onScrolledAwayFromTop: @escaping () -> Void
+        ) {
+            self.onScrollDown = onScrollDown
+            self.onScrollUp = onScrollUp
+            self.onPullDownAtTop = onPullDownAtTop
+            self.onScrolledAwayFromTop = onScrolledAwayFromTop
         }
 
         deinit {
@@ -1370,21 +1409,74 @@ private struct ListScrollOffsetObserver: UIViewRepresentable {
 
         func attachIfNeeded(from view: UIView) {
             guard observedScrollView == nil else { return }
-            guard let scrollView = findEnclosingListScrollView(from: view) else { return }
+            guard let scrollView = findListScrollView(from: view) else { return }
             observedScrollView = scrollView
+            let initialY = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            previousY = initialY
+            anchorY = initialY
+
             observation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+                guard let self else { return }
                 let y = sv.contentOffset.y + sv.adjustedContentInset.top
-                DispatchQueue.main.async {
-                    self?.onOffsetChange(y)
+                self.handleOffsetUpdate(y: y, isUserScrolling: sv.isDragging || sv.isTracking || sv.isDecelerating)
+            }
+        }
+
+        private func handleOffsetUpdate(y: CGFloat, isUserScrolling: Bool) {
+            let step = y - previousY
+            previousY = y
+
+            if abs(step) < 0.5 {
+                return
+            }
+
+            // Pull-down para revelar busca no topo
+            if y < -28 {
+                DispatchQueue.main.async { self.onPullDownAtTop() }
+            } else if y > 60 {
+                DispatchQueue.main.async { self.onScrolledAwayFromTop() }
+            }
+
+            if Date() < cooldownUntil {
+                anchorY = y
+                return
+            }
+
+            guard isUserScrolling || y <= 2 else {
+                anchorY = y
+                return
+            }
+
+            if step > 0 {
+                // Movendo para baixo (conteúdo subindo)
+                if isMovingDown != true {
+                    isMovingDown = true
+                    anchorY = y - step
+                }
+                if y > 18 && (y - anchorY) >= 18 {
+                    cooldownUntil = Date().addingTimeInterval(0.28)
+                    anchorY = y
+                    DispatchQueue.main.async { self.onScrollDown() }
+                }
+            } else if step < 0 {
+                // Movendo para cima (voltando para o topo)
+                if isMovingDown != false {
+                    isMovingDown = false
+                    anchorY = y - step
+                }
+                if y <= 4 || (anchorY - y) >= 14 {
+                    cooldownUntil = Date().addingTimeInterval(0.28)
+                    anchorY = y
+                    DispatchQueue.main.async { self.onScrollUp() }
                 }
             }
         }
 
-        private func findEnclosingListScrollView(from view: UIView) -> UIScrollView? {
+        private func findListScrollView(from view: UIView) -> UIScrollView? {
             var current: UIView? = view
-            for _ in 0..<5 {
+            for _ in 0..<4 {
                 guard let parent = current?.superview else { break }
-                if let found = breadthFirstScrollView(in: parent) {
+                if let found = breadthFirstVerticalScrollView(in: parent) {
                     return found
                 }
                 current = parent
@@ -1392,16 +1484,22 @@ private struct ListScrollOffsetObserver: UIViewRepresentable {
             return nil
         }
 
-        private func breadthFirstScrollView(in root: UIView) -> UIScrollView? {
+        private func breadthFirstVerticalScrollView(in root: UIView) -> UIScrollView? {
             var queue: [UIView] = root.subviews
+            var fallback: UIScrollView? = nil
             while !queue.isEmpty {
                 let node = queue.removeFirst()
+                if node is UICollectionView || node is UITableView {
+                    return node as? UIScrollView
+                }
                 if let sv = node as? UIScrollView, !(node is UITextView) {
-                    return sv
+                    if sv.bounds.height > 150 {
+                        fallback = fallback ?? sv
+                    }
                 }
                 queue.append(contentsOf: node.subviews)
             }
-            return nil
+            return fallback
         }
     }
 }
