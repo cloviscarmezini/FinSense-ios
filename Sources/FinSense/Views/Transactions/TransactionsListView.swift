@@ -156,16 +156,22 @@ public struct TransactionsListView: View {
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
 
-                    // Lista de Transações com detecção de scroll
-                    ScrollView {
-                        // Marcador para detecção de scroll down
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: ScrollOffsetPreferenceKey.self,
-                                value: proxy.frame(in: .named("extratoScroll")).minY
+                    // Lista Nativa de Transações (scroll vertical 100% fluido + swipeActions nativo)
+                    List {
+                        // Marcador invisível no topo para detecção de pull-down e exibição da busca
+                        Color.clear
+                            .frame(height: 1)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets())
+                            .background(
+                                GeometryReader { proxy in
+                                    Color.clear.preference(
+                                        key: ScrollOffsetPreferenceKey.self,
+                                        value: proxy.frame(in: .named("extratoScroll")).minY
+                                    )
+                                }
                             )
-                        }
-                        .frame(height: 0)
 
                         if filteredGroupedDays.isEmpty {
                             VStack(spacing: 12) {
@@ -179,76 +185,91 @@ public struct TransactionsListView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 60)
                             .padding(.bottom, 72)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                         } else {
-                            LazyVStack(spacing: 16) {
-                                ForEach(filteredGroupedDays, id: \.date) { group in
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        // Header do Dia
-                                        HStack {
-                                            Text(AppFormatters.dayGroupHeader(group.date))
-                                                .font(.system(size: 12, weight: .bold))
-                                                .foregroundStyle(Color.secondary)
-
-                                            Spacer()
-
-                                            Text(AppFormatters.currency(group.netAmount))
-                                                .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                                .foregroundStyle(group.netAmount >= 0 ? Color(hex: "#10B981") : Color.secondary)
-                                        }
-                                        .padding(.horizontal, 24)
-
-                                        // Linhas do Dia
-                                        ForEach(group.transactions) { tx in
-                                            TransactionRow(
-                                                transaction: tx,
-                                                store: store,
-                                                intraMonthAnalysis: intraAnalysis,
-                                                isBulkSelectionMode: isBulkSelectionMode,
-                                                isSelected: selectedTransactionIds.contains(tx.id),
-                                                onTap: {
-                                                    if isBulkSelectionMode {
-                                                        toggleBulkSelection(for: tx)
-                                                    } else {
-                                                        editingTransaction = tx
+                            ForEach(filteredGroupedDays, id: \.date) { group in
+                                Section {
+                                    ForEach(group.transactions) { tx in
+                                        TransactionRow(
+                                            transaction: tx,
+                                            store: store,
+                                            intraMonthAnalysis: intraAnalysis,
+                                            isBulkSelectionMode: isBulkSelectionMode,
+                                            isSelected: selectedTransactionIds.contains(tx.id),
+                                            onTap: {
+                                                if isBulkSelectionMode {
+                                                    toggleBulkSelection(for: tx)
+                                                } else {
+                                                    editingTransaction = tx
+                                                }
+                                            },
+                                            onTogglePaid: {
+                                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                                if tx.isCreditCardInvoicePayment && !tx.isPaid,
+                                                   let cardId = tx.creditCardId,
+                                                   let card = store.creditCard(for: cardId) {
+                                                    let ymKey = tx.creditCardInvoiceYearMonthKey
+                                                        ?? (store.calendar.component(.year, from: tx.date) * 100 + store.calendar.component(.month, from: tx.date))
+                                                    let comps = CreditCardEngine.yearMonthComponents(fromKey: ymKey)
+                                                    if let summary = store.invoiceSummary(for: cardId, year: comps.year, month: comps.month) {
+                                                        payingInvoiceContext = InvoicePaymentSheetContext(card: card, summary: summary)
+                                                        return
                                                     }
-                                                },
-                                                onTogglePaid: {
-                                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                                    if tx.isCreditCardInvoicePayment && !tx.isPaid,
-                                                       let cardId = tx.creditCardId,
-                                                       let card = store.creditCard(for: cardId) {
-                                                        let ymKey = tx.creditCardInvoiceYearMonthKey
-                                                            ?? (store.calendar.component(.year, from: tx.date) * 100 + store.calendar.component(.month, from: tx.date))
-                                                        let comps = CreditCardEngine.yearMonthComponents(fromKey: ymKey)
-                                                        if let summary = store.invoiceSummary(for: cardId, year: comps.year, month: comps.month) {
-                                                            payingInvoiceContext = InvoicePaymentSheetContext(card: card, summary: summary)
-                                                            return
-                                                        }
-                                                    }
-                                                    if !tx.isPaid && store.installmentCorrectionBreakdown(for: tx) != nil {
-                                                        confirmingInstallmentPaymentTx = tx
-                                                    } else {
-                                                        transactionPendingPaymentToggle = tx
-                                                    }
-                                                },
-                                                onLongPress: {
-                                                    enterBulkSelection(with: tx)
-                                                },
-                                                onRequestDelete: {
+                                                }
+                                                if !tx.isPaid && store.installmentCorrectionBreakdown(for: tx) != nil {
+                                                    confirmingInstallmentPaymentTx = tx
+                                                } else {
+                                                    transactionPendingPaymentToggle = tx
+                                                }
+                                            },
+                                            onLongPress: {
+                                                enterBulkSelection(with: tx)
+                                            }
+                                        )
+                                        .listRowBackground(Color.clear)
+                                        .listRowSeparator(.hidden)
+                                        .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                            if !isBulkSelectionMode {
+                                                Button {
                                                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                                     transactionPendingDeletion = tx
-                                                },
-                                                isPendingDeletionConfirmation: transactionPendingDeletion?.id == tx.id
-                                            )
-                                            .padding(.horizontal, 20)
+                                                } label: {
+                                                    Label("Excluir", systemImage: "trash.fill")
+                                                }
+                                                .tint(Color(hex: "#EF4444"))
+                                            }
                                         }
                                     }
+                                } header: {
+                                    HStack {
+                                        Text(AppFormatters.dayGroupHeader(group.date))
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundStyle(Color.secondary)
+
+                                        Spacer()
+
+                                        Text(AppFormatters.currency(group.netAmount))
+                                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(group.netAmount >= 0 ? Color(hex: "#10B981") : Color.secondary)
+                                    }
+                                    .padding(.horizontal, 4)
+                                    .padding(.top, 4)
                                 }
                             }
-                            .padding(.top, 4)
-                            .padding(.bottom, 72)
+
+                            if isBulkSelectionMode {
+                                Color.clear
+                                    .frame(height: 72)
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                            }
                         }
                     }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .environment(\.defaultMinListRowHeight, 1)
                     .coordinateSpace(name: "extratoScroll")
                     .onPreferenceChange(ScrollOffsetPreferenceKey.self) { offset in
                         if offset > 25 && !isSearchVisible {
@@ -687,13 +708,6 @@ public struct TransactionRow: View {
     public var onTap: () -> Void
     public var onTogglePaid: (() -> Void)? = nil
     public var onLongPress: (() -> Void)? = nil
-    public var onRequestDelete: (() -> Void)? = nil
-    public var isPendingDeletionConfirmation: Bool = false
-
-    @State private var swipeOffset: CGFloat = 0
-    @State private var isDeleteRevealed: Bool = false
-    @State private var isDraggingHorizontally: Bool = false
-    @State private var suppressPayButtonUntil: Date = .distantPast
 
     public var body: some View {
         let cat = store.category(for: transaction.categoryId)
@@ -711,8 +725,7 @@ public struct TransactionRow: View {
         let isInDeficitZone = intraMonthAnalysis?.deficitZoneTransactionIds.contains(transaction.id) == true
         let runningBalance = intraMonthAnalysis?.runningBalanceByTransactionId[transaction.id]
 
-        ZStack(alignment: .trailing) {
-            LiquidGlassCard(cornerRadius: 16, padding: 12) {
+        LiquidGlassCard(cornerRadius: 16, padding: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     if isCutoffTx {
                         HStack(spacing: 4) {
@@ -827,7 +840,6 @@ public struct TransactionRow: View {
                                     .background(Capsule().fill(Color(hex: invStatus.colorHex).opacity(0.16)))
                             } else if !isBulkSelectionMode, let onTogglePaid {
                                 Button {
-                                    guard !isDraggingHorizontally, Date() > suppressPayButtonUntil else { return }
                                     onTogglePaid()
                                 } label: {
                                     let isPaid = transaction.isPaid
@@ -988,92 +1000,14 @@ public struct TransactionRow: View {
                         lineWidth: (isBulkSelectionMode && isSelected) || isInDeficitZone ? 1.6 : 1.3
                     )
             )
-            .offset(x: swipeOffset)
             .contentShape(Rectangle())
             .onTapGesture {
-                guard !isDraggingHorizontally else { return }
-                if isDeleteRevealed {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                        swipeOffset = 0
-                        isDeleteRevealed = false
-                    }
-                    return
-                }
                 onTap()
             }
             .onLongPressGesture(minimumDuration: 0.45) {
-                guard !isDeleteRevealed, !isDraggingHorizontally else { return }
                 onLongPress?()
             }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 18, coordinateSpace: .local)
-                    .onChanged { value in
-                        guard !isBulkSelectionMode, onRequestDelete != nil else { return }
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        guard isDraggingHorizontally || abs(dx) > abs(dy) * 1.3 else { return }
-                        isDraggingHorizontally = true
-                        suppressPayButtonUntil = Date().addingTimeInterval(0.35)
-                        let base: CGFloat = isDeleteRevealed ? -88 : 0
-                        swipeOffset = max(-220, min(0, base + dx))
-                    }
-                    .onEnded { value in
-                        guard !isBulkSelectionMode, onRequestDelete != nil else { return }
-                        let wasDraggingHorizontally = isDraggingHorizontally
-                        isDraggingHorizontally = false
-                        if wasDraggingHorizontally {
-                            suppressPayButtonUntil = Date().addingTimeInterval(0.35)
-                        }
-                        guard wasDraggingHorizontally || swipeOffset < 0 else { return }
-                        if swipeOffset <= -165 {
-                            onRequestDelete?()
-                        } else if swipeOffset <= -42 {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                swipeOffset = -88
-                                isDeleteRevealed = true
-                            }
-                        } else {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                swipeOffset = 0
-                                isDeleteRevealed = false
-                            }
-                        }
-                    }
-            )
-
-            // Botão de Exclusão acima da área original do card na faixa direita para receber o toque sem conflito
-            if !isBulkSelectionMode && onRequestDelete != nil && swipeOffset < -4 {
-                Button {
-                    onRequestDelete?()
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: "trash.fill")
-                            .font(.system(size: 16, weight: .bold))
-                        Text("Excluir")
-                            .font(.system(size: 11, weight: .bold))
-                    }
-                    .foregroundStyle(.white)
-                    .frame(width: 80)
-                    .frame(maxHeight: .infinity)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color(hex: "#EF4444"))
-                    )
-                }
-                .buttonStyle(.plain)
-                .zIndex(2)
-                .transition(.opacity)
-            }
-        }
-        .onChange(of: isPendingDeletionConfirmation) { wasConfirming, isNowConfirming in
-            if wasConfirming && !isNowConfirming {
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                    swipeOffset = 0
-                    isDeleteRevealed = false
-                }
-            }
-        }
-        .opacity(isBulkSelectionMode && !isEligibleForBulk ? 0.55 : 1.0)
+            .opacity(isBulkSelectionMode && !isEligibleForBulk ? 0.55 : 1.0)
     }
 }
 
