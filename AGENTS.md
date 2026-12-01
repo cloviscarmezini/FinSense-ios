@@ -115,6 +115,15 @@ FinSense-ios (Mobile App)
 - `ApplePayAutomationCoordinator` faz matching case/diacritic-insensitive de alias, nome do cartão, 4 dígitos finais, bandeira e conta configurável, persiste em disco (`flushPersistenceToDisk`), cria transação com `needsReview = true` e `sourceApp = "apple_pay"` e dispara `performManualSync()` em background.
 - Modelos `BankAccount`, `InvestmentItem` e `FinancialTransaction` suportam `currencyCode` (default `"BRL"`), `.reimbursementReceipt` e campos de reembolso para paridade completa com API e Desktop.
 
+### 2.7. Perfis Financeiros Isolados (Workspaces) & Repasse Bidirecional
+- `FinancialProfile` (sincronizado via `financial_profiles`) isola contas, transações, provisões, cotas, fluxo de caixa e KPIs por `profileId`, mantendo categorias globais compartilhadas.
+- Perfis secundários recebem Carteira Interna desacoplada (`internalAccountId`) e suportam repasses bidirecionais (`Global ↔ Perfil`) espelhados atomicamente via `linkedProfileTransactionId` e `TransactionOrigin.profileTransfer`.
+- Em perfis secundários, módulos globais (cartões de crédito, investimentos, dívidas e contratos) ficam ocultos.
+
+### 2.8. Investimentos: "Exibir no consolidado" vs. "Contabilizar nos cálculos"
+- `InvestmentItem` possui `includeInCalculations` (default `true` ou igual ao `showInConsolidated` em dados legados) e `countsInProjectedCalculations` (`showInConsolidated || includeInCalculations`).
+- Permite ocultar o ativo do saldo consolidado atual mantendo-o nas projeções futuras (ex.: "Saldo Previsto Fim do Mês").
+
 ---
 
 ## 3. Instruções de Build e Execução de Testes no iOS

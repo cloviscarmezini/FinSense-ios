@@ -344,6 +344,7 @@ public struct SyncTombstoneDTO: Codable {
 }
 
 public struct SyncDeltasContainerDTO: Codable {
+    public let financialProfiles: [FinancialProfile]?
     public let bankAccounts: [BankAccount]?
     public let creditCards: [CreditCard]?
     public let creditCardInvoices: [CreditCardInvoice]?
@@ -357,6 +358,7 @@ public struct SyncDeltasContainerDTO: Codable {
     public let categoryQuotaRules: [CategoryQuotaRule]?
 
     public init(
+        financialProfiles: [FinancialProfile]? = nil,
         bankAccounts: [BankAccount]? = nil,
         creditCards: [CreditCard]? = nil,
         creditCardInvoices: [CreditCardInvoice]? = nil,
@@ -369,6 +371,7 @@ public struct SyncDeltasContainerDTO: Codable {
         categoryProvisions: [CategoryProvision]? = nil,
         categoryQuotaRules: [CategoryQuotaRule]? = nil
     ) {
+        self.financialProfiles = financialProfiles
         self.bankAccounts = bankAccounts
         self.creditCards = creditCards
         self.creditCardInvoices = creditCardInvoices
@@ -383,6 +386,7 @@ public struct SyncDeltasContainerDTO: Codable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case financialProfiles = "financial_profiles"
         case bankAccounts = "bank_accounts"
         case creditCards = "credit_cards"
         case creditCardInvoices = "credit_card_invoices"
@@ -415,6 +419,7 @@ public struct SyncDeltasContainerDTO: Codable {
             return nil
         }
 
+        self.financialProfiles = decodeItems(.financialProfiles)
         self.bankAccounts = decodeItems(.bankAccounts)
         self.creditCards = decodeItems(.creditCards)
         self.creditCardInvoices = decodeItems(.creditCardInvoices)
@@ -429,6 +434,7 @@ public struct SyncDeltasContainerDTO: Codable {
     }
 
     public var isEmpty: Bool {
+        (financialProfiles?.isEmpty ?? true) &&
         (bankAccounts?.isEmpty ?? true) &&
         (creditCards?.isEmpty ?? true) &&
         (creditCardInvoices?.isEmpty ?? true) &&

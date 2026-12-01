@@ -53,12 +53,17 @@ public struct InvestmentItem: Identifiable, Codable, Hashable {
     public var investmentAccountId: UUID
     public var balance: Double
     public var showInConsolidated: Bool
+    public var includeInCalculations: Bool
     public var iconSymbol: String
     public var colorHex: String
     public var notes: String
     public var currencyCode: String
     public var movements: [InvestmentMovement]
     public var createdAt: Date
+
+    public var countsInProjectedCalculations: Bool {
+        showInConsolidated || includeInCalculations
+    }
 
     public init(
         id: UUID = UUID(),
@@ -67,6 +72,7 @@ public struct InvestmentItem: Identifiable, Codable, Hashable {
         investmentAccountId: UUID,
         balance: Double = 0.0,
         showInConsolidated: Bool = true,
+        includeInCalculations: Bool? = nil,
         iconSymbol: String = "chart.line.uptrend.xyaxis",
         colorHex: String = "#10B981",
         notes: String = "",
@@ -80,6 +86,7 @@ public struct InvestmentItem: Identifiable, Codable, Hashable {
         self.investmentAccountId = investmentAccountId
         self.balance = balance
         self.showInConsolidated = showInConsolidated
+        self.includeInCalculations = showInConsolidated ? true : (includeInCalculations ?? showInConsolidated)
         self.iconSymbol = iconSymbol
         self.colorHex = colorHex
         self.notes = notes
@@ -89,7 +96,7 @@ public struct InvestmentItem: Identifiable, Codable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, groupName, investmentAccountId, balance, showInConsolidated, iconSymbol, colorHex, notes, currencyCode, movements, createdAt
+        case id, name, groupName, investmentAccountId, balance, showInConsolidated, includeInCalculations, iconSymbol, colorHex, notes, currencyCode, movements, createdAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -104,8 +111,14 @@ public struct InvestmentItem: Identifiable, Codable, Hashable {
         else { self.investmentAccountId = UUID() }
 
         self.balance = (try? c.decodeIfPresent(Double.self, forKey: AnyKey("balance"))) ?? 0.0
-        self.showInConsolidated = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("showInConsolidated")))
+        let decodedConsolidated = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("showInConsolidated")))
             ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("show_in_consolidated"))) ?? true
+        self.showInConsolidated = decodedConsolidated
+        self.includeInCalculations = decodedConsolidated
+            ? true
+            : ((try? c.decodeIfPresent(Bool.self, forKey: AnyKey("includeInCalculations")))
+                ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("include_in_calculations")))
+                ?? decodedConsolidated)
         self.iconSymbol = (try? c.decodeIfPresent(String.self, forKey: AnyKey("iconSymbol")))
             ?? (try? c.decodeIfPresent(String.self, forKey: AnyKey("icon_symbol"))) ?? "chart.line.uptrend.xyaxis"
         self.colorHex = (try? c.decodeIfPresent(String.self, forKey: AnyKey("colorHex")))
@@ -126,6 +139,7 @@ public struct InvestmentItem: Identifiable, Codable, Hashable {
         try c.encode(investmentAccountId, forKey: .investmentAccountId)
         try c.encode(balance, forKey: .balance)
         try c.encode(showInConsolidated, forKey: .showInConsolidated)
+        try c.encode(includeInCalculations, forKey: .includeInCalculations)
         try c.encode(iconSymbol, forKey: .iconSymbol)
         try c.encode(colorHex, forKey: .colorHex)
         try c.encode(notes, forKey: .notes)

@@ -1319,7 +1319,7 @@ public struct ExtratoFiltersSheet: View {
                 Section("Conta Bancária") {
                     Picker("Conta", selection: $selectedAccountId) {
                         Text("Todas as contas").tag(UUID?.none)
-                        ForEach(store.accounts.sorted { $0.name < $1.name }) { acc in
+                        ForEach(store.activeAccounts.sorted { $0.name < $1.name }) { acc in
                             Text(acc.name).tag(UUID?.some(acc.id))
                         }
                     }

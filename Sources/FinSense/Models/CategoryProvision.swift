@@ -69,6 +69,7 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
     public var repeatForFutureMonths: Bool
     public var monthlyOverrides: [Int: Double]?
     public var excludedYearMonthKeys: Set<Int>?
+    public var profileId: UUID?
     public var createdAt: Date
 
     public init(
@@ -80,6 +81,7 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
         repeatForFutureMonths: Bool = true,
         monthlyOverrides: [Int: Double]? = nil,
         excludedYearMonthKeys: Set<Int>? = nil,
+        profileId: UUID? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -90,11 +92,12 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
         self.repeatForFutureMonths = repeatForFutureMonths
         self.monthlyOverrides = monthlyOverrides
         self.excludedYearMonthKeys = excludedYearMonthKeys
+        self.profileId = profileId
         self.createdAt = createdAt
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, categoryId, year, month, estimatedAmount, repeatForFutureMonths, monthlyOverrides, excludedYearMonthKeys, createdAt
+        case id, categoryId, year, month, estimatedAmount, repeatForFutureMonths, monthlyOverrides, excludedYearMonthKeys, profileId, createdAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -114,6 +117,8 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
             ?? (try? c.decodeIfPresent([Int: Double].self, forKey: AnyKey("monthly_overrides")))
         self.excludedYearMonthKeys = (try? c.decodeIfPresent(Set<Int>.self, forKey: AnyKey("excludedYearMonthKeys")))
             ?? (try? c.decodeIfPresent(Set<Int>.self, forKey: AnyKey("excluded_year_month_keys")))
+        self.profileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profileId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profile_id")))
         self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
             ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
     }
@@ -128,6 +133,7 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
         try c.encode(repeatForFutureMonths, forKey: .repeatForFutureMonths)
         try c.encodeIfPresent(monthlyOverrides, forKey: .monthlyOverrides)
         try c.encodeIfPresent(excludedYearMonthKeys, forKey: .excludedYearMonthKeys)
+        try c.encodeIfPresent(profileId, forKey: .profileId)
         try c.encode(createdAt, forKey: .createdAt)
     }
 

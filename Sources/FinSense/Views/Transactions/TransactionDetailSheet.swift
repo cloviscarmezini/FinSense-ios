@@ -22,6 +22,10 @@ public struct TransactionDetailSheet: View {
     @State private var recurrenceMode: TransactionRecurrenceMode = .single
     @State private var installmentTotal: Int = 12
     @State private var showDeleteConfirmation: Bool = false
+    @State private var isProfileTransfer: Bool = false
+    @State private var selectedTargetProfileId: UUID? = nil
+    @State private var isReturnToGlobal: Bool = false
+    @State private var selectedReturnGlobalAccountId: UUID? = nil
 
     public init(
         store: FinancialDataStore,
@@ -45,6 +49,7 @@ public struct TransactionDetailSheet: View {
         let initialUseCard = editingTransaction != nil ? isEditingCardPurchase : (initialCreditCardId != nil)
 
         let fallbackAccId = (isEditingCardPurchase ? nil : editingTransaction?.accountId)
+            ?? store.activeAccounts.first?.id
             ?? store.accounts.first?.id
             ?? UUID()
 
@@ -121,7 +126,7 @@ public struct TransactionDetailSheet: View {
                 }
 
                 Section("Classificação") {
-                    if type == .expense && !store.creditCards.isEmpty {
+                    if type == .expense && store.isActiveProfileMain && !store.creditCards.isEmpty {
                         Picker("Meio de Pagamento", selection: $paymentMethodIsCard) {
                             Text("Conta Bancária").tag(false)
                             Text("Cartão de Crédito").tag(true)
@@ -165,12 +170,44 @@ public struct TransactionDetailSheet: View {
                         }
                     } else {
                         Picker("Conta Bancária", selection: $selectedAccountId) {
-                            ForEach(store.accounts) { acc in
+                            ForEach(store.activeAccounts) { acc in
                                 HStack {
                                     Image(systemName: acc.iconSymbol)
                                     Text(acc.name)
                                 }
                                 .tag(acc.id)
+                            }
+                        }
+                    }
+
+                    if editingTransaction == nil && type == .expense && !usesCreditCard {
+                        if store.isActiveProfileMain && !store.secondaryProfiles.isEmpty {
+                            Toggle("Destinar a um Perfil", isOn: $isProfileTransfer)
+                            if isProfileTransfer {
+                                Picker("Perfil Destino", selection: Binding(
+                                    get: { selectedTargetProfileId ?? store.secondaryProfiles.first?.id ?? UUID() },
+                                    set: { selectedTargetProfileId = $0 }
+                                )) {
+                                    ForEach(store.secondaryProfiles) { prof in
+                                        Label(prof.name, systemImage: prof.icon).tag(prof.id)
+                                    }
+                                }
+                            }
+                        } else if !store.isActiveProfileMain {
+                            let mainId = store.mainProfile?.id
+                            let globalAccounts = store.accounts.filter { ($0.profileId ?? mainId) == mainId }
+                            if !globalAccounts.isEmpty {
+                                Toggle("Devolver para Global", isOn: $isReturnToGlobal)
+                                if isReturnToGlobal {
+                                    Picker("Conta Global Destino", selection: Binding(
+                                        get: { selectedReturnGlobalAccountId ?? globalAccounts.first?.id ?? UUID() },
+                                        set: { selectedReturnGlobalAccountId = $0 }
+                                    )) {
+                                        ForEach(globalAccounts) { acc in
+                                            Text(acc.name).tag(acc.id)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -269,8 +306,15 @@ public struct TransactionDetailSheet: View {
                 }
             }
             .onAppear {
-                if !store.accounts.contains(where: { $0.id == selectedAccountId }), let firstAcc = store.accounts.first {
+                if !store.activeAccounts.contains(where: { $0.id == selectedAccountId }), let firstAcc = store.activeAccounts.first {
                     selectedAccountId = firstAcc.id
+                }
+                if selectedTargetProfileId == nil {
+                    selectedTargetProfileId = store.secondaryProfiles.first?.id
+                }
+                if selectedReturnGlobalAccountId == nil {
+                    let mainId = store.mainProfile?.id
+                    selectedReturnGlobalAccountId = store.accounts.first(where: { ($0.profileId ?? mainId) == mainId })?.id
                 }
                 if !store.creditCards.contains(where: { $0.id == selectedCreditCardId }), let firstCard = store.creditCards.first {
                     selectedCreditCardId = firstCard.id
@@ -296,9 +340,9 @@ public struct TransactionDetailSheet: View {
 
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 
-        let effectiveAccountId: UUID = store.accounts.contains(where: { $0.id == selectedAccountId })
+        let effectiveAccountId: UUID = store.activeAccounts.contains(where: { $0.id == selectedAccountId })
             ? selectedAccountId
-            : (store.accounts.first?.id ?? selectedAccountId)
+            : (store.activeAccounts.first?.id ?? selectedAccountId)
 
         let effectiveCardId: UUID? = usesCreditCard
             ? (store.creditCards.contains(where: { $0.id == selectedCreditCardId }) ? selectedCreditCardId : store.creditCards.first?.id)
@@ -364,7 +408,33 @@ public struct TransactionDetailSheet: View {
                 )
             }
         } else {
-            if recurrenceMode == .installment && type == .expense && installmentTotal > 1 {
+            if isProfileTransfer && type == .expense && store.isActiveProfileMain,
+               let targetProfId = selectedTargetProfileId ?? store.secondaryProfiles.first?.id {
+                _ = store.createProfileTransfer(
+                    name: name,
+                    details: details,
+                    amount: amount,
+                    date: date,
+                    isPaid: isPaid,
+                    categoryId: effectiveCategoryId,
+                    sourceAccountId: effectiveAccountId,
+                    targetProfileId: targetProfId,
+                    recurrenceMode: recurrenceMode == .recurring ? .recurring : .single
+                )
+            } else if isReturnToGlobal && type == .expense && !store.isActiveProfileMain,
+                      let targetGlobalAccId = selectedReturnGlobalAccountId ?? store.accounts.first(where: { ($0.profileId ?? store.mainProfile?.id) == store.mainProfile?.id })?.id {
+                _ = store.createReturnToGlobalTransfer(
+                    name: name,
+                    details: details,
+                    amount: amount,
+                    date: date,
+                    isPaid: isPaid,
+                    categoryId: effectiveCategoryId,
+                    sourceProfileId: store.activeProfileId,
+                    targetGlobalAccountId: targetGlobalAccId,
+                    recurrenceMode: recurrenceMode == .recurring ? .recurring : .single
+                )
+            } else if recurrenceMode == .installment && type == .expense && installmentTotal > 1 {
                 // Cria a série parcelada
                 let seriesId = UUID()
                 let installmentAmount = amount / Double(installmentTotal)

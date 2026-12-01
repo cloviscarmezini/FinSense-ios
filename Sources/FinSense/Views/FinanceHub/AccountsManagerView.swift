@@ -22,7 +22,7 @@ public struct AccountsManagerView: View {
 
             List {
                 Section {
-                    ForEach(store.accounts) { account in
+                    ForEach(store.activeAccounts) { account in
                         let currentBalance = store.accountBalance(for: account.id)
                         Button {
                             editingAccount = account
@@ -74,10 +74,11 @@ public struct AccountsManagerView: View {
                         }
                     }
                 } header: {
-                    Text("Contas Cadastradas (\(store.accounts.count))")
+                    Text("Contas Cadastradas (\(store.activeAccounts.count))")
                 }
 
-                Section {
+                if store.isActiveProfileMain {
+                    Section {
                     if store.creditCards.isEmpty {
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -172,6 +173,7 @@ public struct AccountsManagerView: View {
                     }
                 } header: {
                     Text("Cartões de Crédito (\(store.creditCards.count))")
+                }
                 }
             }
             .scrollContentBackground(.hidden)

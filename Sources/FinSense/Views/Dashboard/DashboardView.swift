@@ -73,7 +73,9 @@ public struct DashboardView: View {
                         categoryExpensesPieChartCard
 
                         // Seção Completa de Passivos & Compromissos Futuros
-                        liabilitiesSection
+                        if store.isActiveProfileMain {
+                            liabilitiesSection
+                        }
 
                         // Comprometimento de Renda vs. Receitas (Donut Chart + Lista)
                         IncomeCommitmentDonutCard(
@@ -89,7 +91,9 @@ public struct DashboardView: View {
                         }
 
                         // Carrossel Horizontal de Cartões de Crédito
-                        creditCardsCarouselSection
+                        if store.isActiveProfileMain {
+                            creditCardsCarouselSection
+                        }
 
                         // Saúde Financeira
                         FinancialHealthCard(store: store, selectedMonth: store.selectedMonth)
@@ -129,6 +133,39 @@ public struct DashboardView: View {
                 Text("FinSense")
                     .font(.system(size: 26, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.primary)
+
+                if store.selectableProfiles.count > 1, let active = store.activeProfile {
+                    Menu {
+                        ForEach(store.selectableProfiles) { profile in
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                store.switchActiveProfile(to: profile.id)
+                            } label: {
+                                HStack {
+                                    Label(profile.name, systemImage: profile.icon)
+                                    if profile.id == active.id {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: active.icon)
+                                .font(.system(size: 11, weight: .bold))
+                            Text(active.name)
+                                .font(.system(size: 11, weight: .bold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .foregroundStyle(Color(hex: active.accentColorHex))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color(hex: active.accentColorHex).opacity(0.16)))
+                        .overlay(Capsule().stroke(Color(hex: active.accentColorHex).opacity(0.35), lineWidth: 0.8))
+                    }
+                }
 
                 Spacer()
 

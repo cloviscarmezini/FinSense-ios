@@ -472,6 +472,7 @@ public final class CloudSyncService: ObservableObject {
         guard let store else { return }
 
         let accounts = store.accounts
+        let profiles = store.profiles
         let creditCards = store.creditCards
         let creditCardInvoices = store.creditCardInvoices
         let categories = store.categories
@@ -508,6 +509,7 @@ public final class CloudSyncService: ObservableObject {
         }
 
         // Enqueue in strict dependency order:
+        addItems(items: profiles, entityName: "financial_profiles", idKeyPath: \.id)
         addItems(items: accounts, entityName: "bank_accounts", idKeyPath: \.id)
         addItems(items: creditCards, entityName: "credit_cards", idKeyPath: \.id)
         addItems(items: creditCardInvoices, entityName: "credit_card_invoices", idKeyPath: \.id)
@@ -546,6 +548,7 @@ public final class CloudSyncService: ObservableObject {
 
             if change.operation == "DELETE" {
                 switch change.entityName {
+                case "financial_profiles": store.profiles.removeAll { $0.id == change.entityId }
                 case "financial_transactions": store.transactions.removeAll { $0.id == change.entityId }
                 case "bank_accounts": store.accounts.removeAll { $0.id == change.entityId }
                 case "credit_cards": store.creditCards.removeAll { $0.id == change.entityId }
@@ -562,6 +565,11 @@ public final class CloudSyncService: ObservableObject {
             } else if let dataMap = change.data ?? change.payload,
                       let rawData = try? JSONEncoder().encode(dataMap) {
                 switch change.entityName {
+                case "financial_profiles":
+                    if let item = try? decoder.decode(FinancialProfile.self, from: rawData) {
+                        if let idx = store.profiles.firstIndex(where: { $0.id == item.id }) { store.profiles[idx] = item }
+                        else { store.profiles.append(item) }
+                    }
                 case "financial_transactions":
                     if let item = try? decoder.decode(FinancialTransaction.self, from: rawData) {
                         if let idx = store.transactions.firstIndex(where: { $0.id == item.id }) { store.transactions[idx] = item }
@@ -622,6 +630,7 @@ public final class CloudSyncService: ObservableObject {
                 }
             }
         }
+        _ = store.migrateLegacyDataToMainProfileIfNeeded()
         store.saveToDisk()
         store.objectWillChange.send()
     }
@@ -640,6 +649,7 @@ public final class CloudSyncService: ObservableObject {
             }
 
             switch tomb.entityName {
+            case "financial_profiles": store.profiles.removeAll { $0.id == tomb.entityId }
             case "financial_transactions": store.transactions.removeAll { $0.id == tomb.entityId }
             case "bank_accounts": store.accounts.removeAll { $0.id == tomb.entityId }
             case "credit_cards": store.creditCards.removeAll { $0.id == tomb.entityId }
@@ -655,6 +665,16 @@ public final class CloudSyncService: ObservableObject {
             }
         }
 
+        if let profiles = deltas.financialProfiles {
+            for item in profiles {
+                if outboxQueue.contains(where: { $0.entityId == item.id }) { continue }
+                if let idx = store.profiles.firstIndex(where: { $0.id == item.id }) {
+                    store.profiles[idx] = item
+                } else {
+                    store.profiles.append(item)
+                }
+            }
+        }
         if let txs = deltas.financialTransactions {
             for item in txs {
                 if outboxQueue.contains(where: { $0.entityId == item.id }) { continue }
@@ -767,6 +787,7 @@ public final class CloudSyncService: ObservableObject {
             }
         }
 
+        _ = store.migrateLegacyDataToMainProfileIfNeeded()
         store.saveToDisk()
         store.objectWillChange.send()
     }
@@ -791,6 +812,9 @@ public final class CloudSyncService: ObservableObject {
     }
 
     public func queueEntireDatabaseForUpload(store: FinancialDataStore) {
+        for profile in store.profiles {
+            recordLocalMutation(entityName: "financial_profiles", entityId: profile.id, operation: .upsert, entity: profile)
+        }
         for acc in store.accounts {
             recordLocalMutation(entityName: "bank_accounts", entityId: acc.id, operation: .upsert, entity: acc)
         }

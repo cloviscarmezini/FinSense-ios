@@ -111,6 +111,7 @@ public enum TransactionOrigin: String, Codable, CaseIterable, Identifiable, Hash
     case internalTransfer
     case creditCardInvoicePayment
     case reimbursementReceipt
+    case profileTransfer
 
     public var id: String { rawValue }
 }
@@ -161,6 +162,9 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
     public var linkedReimbursementTransactionId: UUID?
     public var currencyCode: String?
     public var exchangeRateToBRL: Double?
+    public var profileId: UUID?
+    public var targetProfileId: UUID?
+    public var linkedProfileTransactionId: UUID?
     public var createdAt: Date
 
     public var isCreditCardInvoicePayment: Bool {
@@ -217,6 +221,9 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
         linkedReimbursementTransactionId: UUID? = nil,
         currencyCode: String? = nil,
         exchangeRateToBRL: Double? = nil,
+        profileId: UUID? = nil,
+        targetProfileId: UUID? = nil,
+        linkedProfileTransactionId: UUID? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -264,6 +271,9 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
         self.linkedReimbursementTransactionId = linkedReimbursementTransactionId
         self.currencyCode = currencyCode
         self.exchangeRateToBRL = exchangeRateToBRL
+        self.profileId = profileId
+        self.targetProfileId = targetProfileId
+        self.linkedProfileTransactionId = linkedProfileTransactionId
         self.createdAt = createdAt
     }
 
@@ -321,6 +331,7 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
         case needsReview, sourceApp, isReimbursable, reimbursableDebtor, reimbursableAmount
         case reimbursementExpectedDate, reimbursementReceivedAmount, isReimbursementSettled
         case linkedReimbursementTransactionId, currencyCode, exchangeRateToBRL
+        case profileId, targetProfileId, linkedProfileTransactionId
         case createdAt
     }
 
@@ -416,6 +427,12 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
             ?? (try? c.decodeIfPresent(String.self, forKey: AnyKey("currency_code")))
         self.exchangeRateToBRL = (try? c.decodeIfPresent(Double.self, forKey: AnyKey("exchangeRateToBRL")))
             ?? (try? c.decodeIfPresent(Double.self, forKey: AnyKey("exchange_rate_to_brl")))
+        self.profileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profileId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profile_id")))
+        self.targetProfileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("targetProfileId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("target_profile_id")))
+        self.linkedProfileTransactionId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("linkedProfileTransactionId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("linked_profile_transaction_id")))
         self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
             ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
     }
@@ -497,6 +514,9 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
         try c.encodeIfPresent(linkedReimbursementTransactionId, forKey: .linkedReimbursementTransactionId)
         try c.encodeIfPresent(currencyCode, forKey: .currencyCode)
         try c.encodeIfPresent(exchangeRateToBRL, forKey: .exchangeRateToBRL)
+        try c.encodeIfPresent(profileId, forKey: .profileId)
+        try c.encodeIfPresent(targetProfileId, forKey: .targetProfileId)
+        try c.encodeIfPresent(linkedProfileTransactionId, forKey: .linkedProfileTransactionId)
         try c.encode(createdAt, forKey: .createdAt)
     }
 }

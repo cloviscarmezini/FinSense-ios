@@ -158,6 +158,7 @@ public struct FinancialDatabaseSnapshot: Codable {
     public var budgetProjectionScenario: BudgetProjectionScenario?
     public var provisions: [CategoryProvision]?
     public var categoryQuotas: [CategoryQuotaRule]?
+    public var profiles: [FinancialProfile]?
 
     public init(
         schemaVersion: Int? = 3,
@@ -172,7 +173,8 @@ public struct FinancialDatabaseSnapshot: Codable {
         amortizationPlans: [AmortizationPlan]? = [],
         budgetProjectionScenario: BudgetProjectionScenario? = nil,
         provisions: [CategoryProvision]? = [],
-        categoryQuotas: [CategoryQuotaRule]? = []
+        categoryQuotas: [CategoryQuotaRule]? = [],
+        profiles: [FinancialProfile]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.accounts = accounts
@@ -187,6 +189,7 @@ public struct FinancialDatabaseSnapshot: Codable {
         self.budgetProjectionScenario = budgetProjectionScenario
         self.provisions = provisions
         self.categoryQuotas = categoryQuotas
+        self.profiles = profiles
     }
 }
 
@@ -226,6 +229,13 @@ public final class FinancialDataStore: ObservableObject {
         didSet { invalidateDerivedCaches() }
     }
     @Published public var categoryQuotas: [CategoryQuotaRule] = [] {
+        didSet { invalidateDerivedCaches() }
+    }
+
+    @Published public var profiles: [FinancialProfile] = [] {
+        didSet { invalidateDerivedCaches() }
+    }
+    @Published public var activeProfileId: UUID = UUID() {
         didSet { invalidateDerivedCaches() }
     }
 
@@ -282,7 +292,10 @@ public final class FinancialDataStore: ObservableObject {
         byYM.reserveCapacity(24)
         byYear.reserveCapacity(4)
 
+        let mainId = mainProfile?.id
+        let activeId = activeProfileId
         for tx in transactions {
+            guard (tx.profileId ?? mainId) == activeId else { continue }
             let comps = calendar.dateComponents([.year, .month], from: tx.date)
             if let y = comps.year, let m = comps.month {
                 let ymKey = y * 100 + m
@@ -298,6 +311,8 @@ public final class FinancialDataStore: ObservableObject {
 
     public let databaseFileURL: URL
     public let attachmentsDirectoryURL: URL
+    private let isDefaultPersistence: Bool
+    private let activeProfileDefaultsKey = "finsense.ios.activeProfileId"
 
     public var effectiveCurrentDate: Date { simulatedCurrentDate ?? Date() }
 
@@ -308,6 +323,7 @@ public final class FinancialDataStore: ObservableObject {
     }()
 
     public init(customFileURL: URL? = nil) {
+        self.isDefaultPersistence = (customFileURL == nil)
         if let customFileURL {
             self.databaseFileURL = customFileURL
             self.attachmentsDirectoryURL = customFileURL.deletingLastPathComponent().appendingPathComponent("Attachments", isDirectory: true)
@@ -342,11 +358,15 @@ public final class FinancialDataStore: ObservableObject {
             }
             self.provisions = decoded.provisions ?? []
             self.categoryQuotas = decoded.categoryQuotas ?? []
+            self.profiles = decoded.profiles ?? []
             ensureRecurringTransactionsMaterialized(upTo: endOfYear(for: selectedMonth))
 
             // Migrar e garantir categoria "Aportes e investimentos" para depósitos e cotas de investimento
             let aporteCatId = self.investmentDepositCategoryId()
             var mutatedData = false
+            if migrateLegacyDataToMainProfileIfNeeded() {
+                mutatedData = true
+            }
             for i in 0..<self.transactions.count {
                 if self.transactions[i].transactionOrigin == .investmentDeposit && self.transactions[i].categoryId != aporteCatId {
                     self.transactions[i].categoryId = aporteCatId
@@ -387,6 +407,8 @@ public final class FinancialDataStore: ObservableObject {
             self.amortizationPlans = []
             self.provisions = []
             self.categoryQuotas = []
+            self.profiles = []
+            _ = migrateLegacyDataToMainProfileIfNeeded()
             saveToDisk()
         }
     }
@@ -409,9 +431,16 @@ public final class FinancialDataStore: ObservableObject {
             amortizationPlans: amortizationPlans,
             budgetProjectionScenario: budgetProjectionScenario,
             provisions: provisions,
-            categoryQuotas: categoryQuotas
+            categoryQuotas: categoryQuotas,
+            profiles: profiles
         )
         let targetURL = databaseFileURL
+        if !isDefaultPersistence {
+            if let data = try? Self.snapshotEncoder.encode(snapshot) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
+            return
+        }
         diskPersistenceQueue.async {
             if let data = try? Self.snapshotEncoder.encode(snapshot) {
                 try? data.write(to: targetURL, options: .atomic)
@@ -495,7 +524,8 @@ public final class FinancialDataStore: ObservableObject {
         colorHex: String = "#EC7000",
         initialBalance: Double = 0.0,
         agency: String = "",
-        accountNumber: String = ""
+        accountNumber: String = "",
+        profileId: UUID? = nil
     ) {
         let acc = BankAccount(
             name: name,
@@ -505,7 +535,8 @@ public final class FinancialDataStore: ObservableObject {
             colorHex: colorHex,
             initialBalance: initialBalance,
             agency: agency,
-            accountNumber: accountNumber
+            accountNumber: accountNumber,
+            profileId: profileId ?? activeProfileId
         )
         accounts.append(acc)
         saveToDisk()
@@ -1092,7 +1123,10 @@ public final class FinancialDataStore: ObservableObject {
         creditCardId: UUID? = nil,
         needsReview: Bool? = nil,
         sourceApp: String? = nil,
-        currencyCode: String? = nil
+        currencyCode: String? = nil,
+        profileId: UUID? = nil,
+        targetProfileId: UUID? = nil,
+        linkedProfileTransactionId: UUID? = nil
     ) -> FinancialTransaction {
         let effectiveCreditCardId: UUID? = (type == .expense && transactionOrigin != .creditCardInvoicePayment)
             ? (creditCardId ?? (creditCard(for: accountId)?.id))
@@ -1120,6 +1154,9 @@ public final class FinancialDataStore: ObservableObject {
             return CreditCardEngine.allocateInvoice(forPurchaseDate: date, card: card, calendar: calendar).yearMonthKey
         }()
         let effectiveIsPaid = (effectiveCreditCardId != nil && transactionOrigin != .creditCardInvoicePayment) ? false : isPaid
+        let resolvedProfileId = profileId
+            ?? accounts.first(where: { $0.id == effectiveAccountId })?.profileId
+            ?? activeProfileId
 
         let tx = FinancialTransaction(
             name: name,
@@ -1150,7 +1187,10 @@ public final class FinancialDataStore: ObservableObject {
             creditCardInvoiceYearMonthKey: allocatedCardYM,
             needsReview: needsReview,
             sourceApp: sourceApp,
-            currencyCode: currencyCode
+            currencyCode: currencyCode,
+            profileId: resolvedProfileId,
+            targetProfileId: targetProfileId,
+            linkedProfileTransactionId: linkedProfileTransactionId
         )
         transactions.append(tx)
         if let cid = effectiveCreditCardId, let ymKey = allocatedCardYM {
@@ -1204,6 +1244,9 @@ public final class FinancialDataStore: ObservableObject {
                 }
             }
             transactions[idx] = validated
+            if validated.linkedProfileTransactionId != nil {
+                syncMirroredProfileTransaction(from: validated)
+            }
             if let oldCid = originalBeforeEdit.creditCardId,
                let oldYM = originalBeforeEdit.creditCardInvoiceYearMonthKey,
                !originalBeforeEdit.isCreditCardInvoicePayment {
@@ -1252,6 +1295,9 @@ public final class FinancialDataStore: ObservableObject {
             }
         }
         let updated = transactions[idx]
+        if updated.linkedProfileTransactionId != nil {
+            syncMirroredProfileTransaction(from: updated)
+        }
         sortTransactions()
         invalidateDerivedCaches()
         saveToDisk()
@@ -1298,6 +1344,12 @@ public final class FinancialDataStore: ObservableObject {
         }
 
         if !processedIds.isEmpty {
+            for txId in processedIds {
+                if let updated = transactions.first(where: { $0.id == txId }),
+                   updated.linkedProfileTransactionId != nil {
+                    syncMirroredProfileTransaction(from: updated)
+                }
+            }
             sortTransactions()
             invalidateDerivedCaches()
             saveToDisk()
@@ -1504,6 +1556,12 @@ public final class FinancialDataStore: ObservableObject {
 
         case .standard, .quotaAllocation, .internalTransfer:
             break
+        case .profileTransfer:
+            if let mirrorId = tx.linkedProfileTransactionId {
+                transactions.removeAll { $0.id == mirrorId }
+                cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: mirrorId, operation: .delete)
+            }
+            break
         }
     }
 
@@ -1694,13 +1752,18 @@ public final class FinancialDataStore: ObservableObject {
         groupName: String,
         investmentAccountId: UUID,
         balance: Double = 0.0,
-        colorHex: String = "#10B981"
+        colorHex: String = "#10B981",
+        showInConsolidated: Bool = true,
+        includeInCalculations: Bool = true
     ) {
+        let resolvedIncludeInCalculations = showInConsolidated ? true : includeInCalculations
         let inv = InvestmentItem(
             name: name,
             groupName: groupName,
             investmentAccountId: investmentAccountId,
             balance: balance,
+            showInConsolidated: showInConsolidated,
+            includeInCalculations: resolvedIncludeInCalculations,
             colorHex: colorHex
         )
         investments.append(inv)
@@ -1725,23 +1788,36 @@ public final class FinancialDataStore: ObservableObject {
     public func toggleInvestmentConsolidated(_ investmentId: UUID) {
         guard let idx = investments.firstIndex(where: { $0.id == investmentId }) else { return }
         investments[idx].showInConsolidated.toggle()
-        let isConsolidated = investments[idx].showInConsolidated
-        let today = calendar.startOfDay(for: Date())
+        if investments[idx].showInConsolidated {
+            investments[idx].includeInCalculations = true
+        }
+        syncFutureInvestmentRedemptionIgnoreFlag(for: investments[idx])
+        saveToDisk()
+        cloudSyncService?.recordLocalMutation(entityName: "investment_items", entityId: investmentId, operation: .upsert, entity: investments[idx])
+    }
 
-        // Sincroniza a regra de transações previstas de resgate futuro:
-        // Se o investimento agora está no consolidado, marcação (ignoreInConsolidated = true) para evitar duplicidade.
-        // Se agora não está no consolidado, passa a ser exibido nos dashboards e transações (ignoreInConsolidated = false).
+    public func toggleInvestmentIncludedInCalculations(_ investmentId: UUID) {
+        guard let idx = investments.firstIndex(where: { $0.id == investmentId }) else { return }
+        investments[idx].includeInCalculations.toggle()
+        if !investments[idx].includeInCalculations {
+            investments[idx].showInConsolidated = false
+        }
+        syncFutureInvestmentRedemptionIgnoreFlag(for: investments[idx])
+        saveToDisk()
+        cloudSyncService?.recordLocalMutation(entityName: "investment_items", entityId: investmentId, operation: .upsert, entity: investments[idx])
+    }
+
+    private func syncFutureInvestmentRedemptionIgnoreFlag(for investment: InvestmentItem) {
+        let countsInCalculations = investment.countsInProjectedCalculations
+        let today = calendar.startOfDay(for: Date())
         for txIdx in transactions.indices {
-            if transactions[txIdx].linkedInvestmentId == investmentId,
+            if transactions[txIdx].linkedInvestmentId == investment.id,
                transactions[txIdx].transactionOrigin == .investmentRedemption,
                calendar.startOfDay(for: transactions[txIdx].date) > today {
-                transactions[txIdx].ignoreInConsolidated = isConsolidated
+                transactions[txIdx].ignoreInConsolidated = countsInCalculations
                 cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactions[txIdx].id, operation: .upsert, entity: transactions[txIdx])
             }
         }
-
-        saveToDisk()
-        cloudSyncService?.recordLocalMutation(entityName: "investment_items", entityId: investmentId, operation: .upsert, entity: investments[idx])
     }
 
     public func recordInvestmentMovement(
@@ -1801,7 +1877,7 @@ public final class FinancialDataStore: ObservableObject {
         // (ignoreInConsolidated = true) para evitar duplicidade com o saldo do investimento.
         let ignoreInConsolidated: Bool = {
             if movementType == .withdrawal && isFuture {
-                return investments[idx].showInConsolidated
+                return investments[idx].countsInProjectedCalculations
             }
             return false
         }()
@@ -3459,16 +3535,16 @@ public final class FinancialDataStore: ObservableObject {
     ) -> Double {
         let cutoff = endOfMonth(for: monthDate)
         let isClosed = isMonthPriorToCurrent(monthDate)
-        let initialAccountsSum = accounts.reduce(0.0) { $0 + $1.initialBalance }
-        let consolidatedInvestmentsSum = investments
-            .filter(\.showInConsolidated)
+        let initialAccountsSum = activeAccounts.reduce(0.0) { $0 + $1.initialBalance }
+        let consolidatedInvestmentsSum = activeInvestments
+            .filter(\.countsInProjectedCalculations)
             .reduce(0.0) { $0 + $1.balance }
 
         let shadowedByDraft = draftProjection?.shadowedInstallmentTransactionIds ?? []
         let projectedAmountsByDraft = draftProjection?.activeInstallmentProjectedAmounts ?? [:]
 
         var transactionsDelta = 0.0
-        for tx in transactions {
+        for tx in activeTransactions {
             guard !tx.ignoreInConsolidated else { continue }
             guard !tx.isCreditCardExpense else { continue }
             guard tx.date <= cutoff else { continue }
@@ -4135,7 +4211,8 @@ public final class FinancialDataStore: ObservableObject {
             year: year,
             month: month,
             estimatedAmount: estimatedAmount,
-            repeatForFutureMonths: repeatForFutureMonths
+            repeatForFutureMonths: repeatForFutureMonths,
+            profileId: activeProfileId
         )
         provisions.append(prov)
         saveToDisk()
@@ -4162,7 +4239,7 @@ public final class FinancialDataStore: ObservableObject {
         let ymKey = year * 100 + month
 
         // Group provisions by categoryId to guarantee exactly one active envelope per category
-        let grouped = Dictionary(grouping: provisions, by: { $0.categoryId })
+        let grouped = Dictionary(grouping: activeProvisions, by: { $0.categoryId })
         var result: [CategoryProvisionEnvelope] = []
 
         for (catId, catProvs) in grouped {
@@ -4353,7 +4430,8 @@ public final class FinancialDataStore: ObservableObject {
             estimatedUnitPrice: estimatedUnitPrice,
             repeatForFutureMonths: repeatForFutureMonths,
             quotaType: quotaType,
-            linkedInvestmentId: linkedInvestmentId
+            linkedInvestmentId: linkedInvestmentId,
+            profileId: activeProfileId
         )
         categoryQuotas.append(quota)
         saveToDisk()
@@ -4380,7 +4458,7 @@ public final class FinancialDataStore: ObservableObject {
         let ymKey = year * 100 + month
 
         // Group quotas by seriesId to guarantee exactly one active envelope per quota series
-        let grouped = Dictionary(grouping: categoryQuotas, by: { $0.seriesId })
+        let grouped = Dictionary(grouping: activeCategoryQuotas, by: { $0.seriesId })
         var result: [CategoryQuotaEnvelope] = []
 
         for (_, seriesRules) in grouped {
@@ -4724,7 +4802,8 @@ public final class FinancialDataStore: ObservableObject {
                     estimatedUnitPrice: cleanPrice,
                     repeatForFutureMonths: repeatForFutureMonths,
                     quotaType: quotaType,
-                    linkedInvestmentId: linkedInvestmentId
+                    linkedInvestmentId: linkedInvestmentId,
+                    profileId: activeProfileId
                 )
                 categoryQuotas.append(updatedFutureRule)
                 saveToDisk()
@@ -4744,7 +4823,8 @@ public final class FinancialDataStore: ObservableObject {
             estimatedUnitPrice: cleanPrice,
             repeatForFutureMonths: repeatForFutureMonths,
             quotaType: quotaType,
-            linkedInvestmentId: linkedInvestmentId
+            linkedInvestmentId: linkedInvestmentId,
+            profileId: activeProfileId
         )
         categoryQuotas.append(newRule)
         saveToDisk()
@@ -4801,7 +4881,9 @@ public final class FinancialDataStore: ObservableObject {
                     isCanceledRecurringSeries: false,
                     seriesGroupId: groupId,
                     installmentIndex: currentIndex,
-                    installmentTotal: nil
+                    installmentTotal: nil,
+                    profileId: lastTx.profileId,
+                    targetProfileId: lastTx.targetProfileId
                 )
                 transactions.append(newTx)
                 currentLastDate = nextDate
@@ -5122,8 +5204,8 @@ public final class FinancialDataStore: ObservableObject {
 
     public func accumulatedConsolidatedBalance(throughMonth monthReference: Date, includeProjectedUnpaid: Bool = true) -> Double {
         let cutoff = endOfMonth(for: monthReference)
-        let initialAccountsSum = accounts.reduce(0.0) { $0 + $1.initialBalance }
-        let transactionsDelta = transactions
+        let initialAccountsSum = activeAccounts.reduce(0.0) { $0 + $1.initialBalance }
+        let transactionsDelta = activeTransactions
             .filter { tx in
                 guard !tx.ignoreInConsolidated else { return false }
                 guard !tx.isCreditCardExpense else { return false }
@@ -5132,8 +5214,8 @@ public final class FinancialDataStore: ObservableObject {
             }
             .reduce(0.0) { $0 + effectiveSignedTransactionAmount(for: $1) }
 
-        let consolidatedInvestmentsSum = investments
-            .filter(\.showInConsolidated)
+        let consolidatedInvestmentsSum = activeInvestments
+            .filter { includeProjectedUnpaid ? $0.countsInProjectedCalculations : $0.showInConsolidated }
             .reduce(0.0) { $0 + $1.balance }
 
         let remainingProvisions = includeProjectedUnpaid ? accumulatedRemainingProvisions(throughMonth: monthReference) : 0.0
@@ -5147,15 +5229,15 @@ public final class FinancialDataStore: ObservableObject {
     }
 
     public var totalCheckingBalanceNow: Double {
-        accounts.reduce(0.0) { $0 + currentBalance(forAccount: $1.id) }
+        activeAccounts.reduce(0.0) { $0 + currentBalance(forAccount: $1.id) }
     }
 
     public var totalInvestmentsBalance: Double {
-        investments.reduce(0.0) { $0 + $1.balance }
+        activeInvestments.reduce(0.0) { $0 + $1.balance }
     }
 
     public var consolidatedInvestmentsBalance: Double {
-        investments.filter(\.showInConsolidated).reduce(0.0) { $0 + $1.balance }
+        activeInvestments.filter(\.showInConsolidated).reduce(0.0) { $0 + $1.balance }
     }
 
     public var totalConsolidatedPatrimonyNow: Double {
@@ -5684,8 +5766,8 @@ public final class FinancialDataStore: ObservableObject {
         let currentAccountBalanceNow = totalCheckingBalanceNow
 
         let cutoffDate: Date = isAnnual ? endOfYear(for: referenceDate) : endOfMonth(for: referenceDate)
-        let initialAccountsSum = accounts.reduce(0.0) { $0 + $1.initialBalance }
-        let transactionsDelta = transactions
+        let initialAccountsSum = activeAccounts.reduce(0.0) { $0 + $1.initialBalance }
+        let transactionsDelta = activeTransactions
             .filter { tx in
                 guard !tx.ignoreInConsolidated else { return false }
                 guard !tx.isCreditCardExpense else { return false }
@@ -5693,8 +5775,8 @@ public final class FinancialDataStore: ObservableObject {
                 return isClosed ? tx.isPaid : true
             }
             .reduce(0.0) { $0 + effectiveSignedTransactionAmount(for: $1) }
-        let consolidatedInvestmentsSum = investments
-            .filter(\.showInConsolidated)
+        let consolidatedInvestmentsSum = activeInvestments
+            .filter { isClosed ? $0.showInConsolidated : $0.countsInProjectedCalculations }
             .reduce(0.0) { $0 + $1.balance }
 
         let projectedAccountBalance = initialAccountsSum + transactionsDelta + consolidatedInvestmentsSum
@@ -6069,5 +6151,390 @@ public enum IntraMonthCashFlowEngine {
             runningBalanceByTransactionId: runningBalanceByTxId,
             dailyPoints: dailyPoints
         )
+    }
+}
+
+// MARK: - Perfis Financeiros Isolados (Workspaces) & Repasse Bidirecional
+
+extension FinancialDataStore {
+    public var mainProfile: FinancialProfile? {
+        profiles.first(where: { $0.isMain }) ?? profiles.first
+    }
+
+    public var activeProfile: FinancialProfile? {
+        profiles.first(where: { $0.id == activeProfileId }) ?? mainProfile
+    }
+
+    public var isActiveProfileMain: Bool {
+        activeProfile?.isMain ?? true
+    }
+
+    public var selectableProfiles: [FinancialProfile] {
+        profiles.filter { !$0.isArchived }
+            .sorted { a, b in
+                if a.isMain != b.isMain { return a.isMain }
+                return a.createdAt < b.createdAt
+            }
+    }
+
+    public var secondaryProfiles: [FinancialProfile] {
+        selectableProfiles.filter { !$0.isMain }
+    }
+
+    public var activeAccounts: [BankAccount] {
+        let mainId = mainProfile?.id
+        let activeId = activeProfileId
+        return accounts.filter { ($0.profileId ?? mainId) == activeId }
+    }
+
+    public var activeTransactions: [FinancialTransaction] {
+        let mainId = mainProfile?.id
+        let activeId = activeProfileId
+        return transactions.filter { ($0.profileId ?? mainId) == activeId }
+    }
+
+    public var activeProvisions: [CategoryProvision] {
+        let mainId = mainProfile?.id
+        let activeId = activeProfileId
+        return provisions.filter { ($0.profileId ?? mainId) == activeId }
+    }
+
+    public var activeCategoryQuotas: [CategoryQuotaRule] {
+        let mainId = mainProfile?.id
+        let activeId = activeProfileId
+        return categoryQuotas.filter { ($0.profileId ?? mainId) == activeId }
+    }
+
+    public var activeCreditCards: [CreditCard] {
+        isActiveProfileMain ? creditCards : []
+    }
+
+    public var activeInvestments: [InvestmentItem] {
+        isActiveProfileMain ? investments : []
+    }
+
+    public var activeProfileDebts: [DebtItem] {
+        isActiveProfileMain ? activeDebts : []
+    }
+
+    public var activeProfileContracts: [CreditContract] {
+        isActiveProfileMain ? contracts : []
+    }
+
+    public func internalWalletAccount(for profileId: UUID) -> BankAccount? {
+        if let profile = profiles.first(where: { $0.id == profileId }),
+           let walletId = profile.internalAccountId,
+           let wallet = accounts.first(where: { $0.id == walletId }) {
+            return wallet
+        }
+        return accounts.first(where: { $0.profileId == profileId })
+    }
+
+    public func profile(for profileId: UUID?) -> FinancialProfile? {
+        guard let profileId else { return mainProfile }
+        return profiles.first(where: { $0.id == profileId })
+    }
+
+    public func switchActiveProfile(to profileId: UUID) {
+        guard let target = profiles.first(where: { $0.id == profileId && !$0.isArchived }) else { return }
+        activeProfileId = target.id
+        if isDefaultPersistence {
+            UserDefaults.standard.set(target.id.uuidString, forKey: activeProfileDefaultsKey)
+        }
+        invalidateDerivedCaches()
+        objectWillChange.send()
+    }
+
+    @discardableResult
+    public func migrateLegacyDataToMainProfileIfNeeded() -> Bool {
+        var mutated = false
+        let main: FinancialProfile
+        if let existingMain = profiles.first(where: { $0.isMain }) {
+            main = existingMain
+        } else {
+            let createdMain = FinancialProfile(
+                name: "Casa",
+                icon: "house.fill",
+                accentColorHex: "#3B82F6",
+                isMain: true,
+                internalAccountId: nil
+            )
+            profiles.insert(createdMain, at: 0)
+            main = createdMain
+            mutated = true
+        }
+
+        // Garante que todo perfil secundário possua sua Carteira Interna desacoplada
+        for idx in profiles.indices where !profiles[idx].isMain {
+            let pId = profiles[idx].id
+            let hasValidWallet = profiles[idx].internalAccountId.flatMap { wid in
+                accounts.first(where: { $0.id == wid })
+            } != nil
+            if !hasValidWallet {
+                if let existingForProfile = accounts.first(where: { $0.profileId == pId }) {
+                    profiles[idx].internalAccountId = existingForProfile.id
+                    mutated = true
+                } else {
+                    let wallet = BankAccount(
+                        name: "Carteira — \(profiles[idx].name)",
+                        iconSymbol: "wallet.pass.fill",
+                        colorHex: profiles[idx].accentColorHex,
+                        initialBalance: 0.0,
+                        profileId: pId
+                    )
+                    accounts.append(wallet)
+                    profiles[idx].internalAccountId = wallet.id
+                    mutated = true
+                }
+            }
+        }
+
+        for idx in accounts.indices where accounts[idx].profileId == nil {
+            accounts[idx].profileId = main.id
+            mutated = true
+        }
+        for idx in transactions.indices where transactions[idx].profileId == nil {
+            transactions[idx].profileId = main.id
+            mutated = true
+        }
+        for idx in provisions.indices where provisions[idx].profileId == nil {
+            provisions[idx].profileId = main.id
+            mutated = true
+        }
+        for idx in categoryQuotas.indices where categoryQuotas[idx].profileId == nil {
+            categoryQuotas[idx].profileId = main.id
+            mutated = true
+        }
+
+        if isDefaultPersistence,
+           let savedRaw = UserDefaults.standard.string(forKey: activeProfileDefaultsKey),
+           let savedId = UUID(uuidString: savedRaw),
+           profiles.contains(where: { $0.id == savedId && !$0.isArchived }) {
+            if activeProfileId != savedId {
+                activeProfileId = savedId
+            }
+        } else if !profiles.contains(where: { $0.id == activeProfileId && !$0.isArchived }) {
+            activeProfileId = main.id
+        }
+
+        return mutated
+    }
+
+    @discardableResult
+    public func createSecondaryProfile(
+        name: String,
+        icon: String = "person.crop.circle.fill",
+        accentColorHex: String = "#8B5CF6"
+    ) -> FinancialProfile {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmed.isEmpty ? "Novo Perfil" : trimmed
+        let profileId = UUID()
+        let wallet = BankAccount(
+            name: "Carteira — \(finalName)",
+            iconSymbol: "wallet.pass.fill",
+            colorHex: accentColorHex,
+            initialBalance: 0.0,
+            profileId: profileId
+        )
+        let profile = FinancialProfile(
+            id: profileId,
+            name: finalName,
+            icon: icon,
+            accentColorHex: accentColorHex,
+            isMain: false,
+            internalAccountId: wallet.id
+        )
+        accounts.append(wallet)
+        profiles.append(profile)
+        saveToDisk()
+        cloudSyncService?.recordLocalMutation(entityName: "financial_profiles", entityId: profile.id, operation: .upsert, entity: profile)
+        cloudSyncService?.recordLocalMutation(entityName: "bank_accounts", entityId: wallet.id, operation: .upsert, entity: wallet)
+        return profile
+    }
+
+    public func updateProfile(_ profile: FinancialProfile) {
+        guard let idx = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+        profiles[idx] = profile
+        if let walletId = profile.internalAccountId,
+           let wIdx = accounts.firstIndex(where: { $0.id == walletId }) {
+            accounts[wIdx].name = "Carteira — \(profile.name)"
+            accounts[wIdx].colorHex = profile.accentColorHex
+            cloudSyncService?.recordLocalMutation(entityName: "bank_accounts", entityId: walletId, operation: .upsert, entity: accounts[wIdx])
+        }
+        saveToDisk()
+        cloudSyncService?.recordLocalMutation(entityName: "financial_profiles", entityId: profile.id, operation: .upsert, entity: profile)
+    }
+
+    public func archiveProfile(_ profileId: UUID) {
+        guard let idx = profiles.firstIndex(where: { $0.id == profileId && !$0.isMain }) else { return }
+        profiles[idx].isArchived = true
+        if activeProfileId == profileId, let main = mainProfile {
+            switchActiveProfile(to: main.id)
+        }
+        saveToDisk()
+        cloudSyncService?.recordLocalMutation(entityName: "financial_profiles", entityId: profileId, operation: .upsert, entity: profiles[idx])
+    }
+
+    public func unarchiveProfile(_ profileId: UUID) {
+        guard let idx = profiles.firstIndex(where: { $0.id == profileId }) else { return }
+        profiles[idx].isArchived = false
+        saveToDisk()
+        cloudSyncService?.recordLocalMutation(entityName: "financial_profiles", entityId: profileId, operation: .upsert, entity: profiles[idx])
+    }
+
+    @discardableResult
+    public func createProfileTransfer(
+        name: String,
+        details: String = "",
+        amount: Double,
+        date: Date,
+        isPaid: Bool,
+        categoryId: UUID,
+        sourceAccountId: UUID,
+        targetProfileId: UUID,
+        recurrenceMode: TransactionRecurrenceMode = .single
+    ) -> (source: FinancialTransaction, mirror: FinancialTransaction)? {
+        guard let sourceProf = mainProfile,
+              let targetProf = profiles.first(where: { $0.id == targetProfileId }),
+              let targetWallet = internalWalletAccount(for: targetProfileId) else {
+            return nil
+        }
+
+        let sourceId = UUID()
+        let mirrorId = UUID()
+        let cleanTitle = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Repasse para \(targetProf.name)"
+            : name
+        let mirrorTitle = "Repasse — \(sourceProf.name)"
+
+        let sourceTx = FinancialTransaction(
+            id: sourceId,
+            name: cleanTitle,
+            details: details,
+            amount: amount,
+            date: date,
+            type: .expense,
+            isPaid: isPaid,
+            categoryId: categoryId,
+            accountId: sourceAccountId,
+            recurrenceMode: recurrenceMode,
+            transactionOrigin: .profileTransfer,
+            linkedEntityID: mirrorId,
+            profileId: sourceProf.id,
+            targetProfileId: targetProfileId,
+            linkedProfileTransactionId: mirrorId
+        )
+
+        let mirrorTx = FinancialTransaction(
+            id: mirrorId,
+            name: mirrorTitle,
+            details: cleanTitle,
+            amount: amount,
+            date: date,
+            type: .income,
+            isPaid: isPaid,
+            categoryId: categoryId,
+            accountId: targetWallet.id,
+            recurrenceMode: recurrenceMode,
+            transactionOrigin: .profileTransfer,
+            linkedEntityID: sourceId,
+            profileId: targetProfileId,
+            targetProfileId: sourceProf.id,
+            linkedProfileTransactionId: sourceId
+        )
+
+        transactions.append(sourceTx)
+        transactions.append(mirrorTx)
+        sortTransactions()
+        invalidateDerivedCaches()
+        saveToDisk()
+        cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: sourceTx.id, operation: .upsert, entity: sourceTx)
+        cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: mirrorTx.id, operation: .upsert, entity: mirrorTx)
+        return (sourceTx, mirrorTx)
+    }
+
+    @discardableResult
+    public func createReturnToGlobalTransfer(
+        name: String,
+        details: String = "",
+        amount: Double,
+        date: Date,
+        isPaid: Bool,
+        categoryId: UUID,
+        sourceProfileId: UUID,
+        targetGlobalAccountId: UUID,
+        recurrenceMode: TransactionRecurrenceMode = .single
+    ) -> (source: FinancialTransaction, mirror: FinancialTransaction)? {
+        guard let sourceProf = profiles.first(where: { $0.id == sourceProfileId && !$0.isMain }),
+              let sourceWallet = internalWalletAccount(for: sourceProfileId),
+              let mainProf = mainProfile else {
+            return nil
+        }
+
+        let sourceId = UUID()
+        let mirrorId = UUID()
+        let cleanTitle = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Devolução para \(mainProf.name)"
+            : name
+        let mirrorTitle = "Devolução — \(sourceProf.name)"
+
+        let sourceTx = FinancialTransaction(
+            id: sourceId,
+            name: cleanTitle,
+            details: details,
+            amount: amount,
+            date: date,
+            type: .expense,
+            isPaid: isPaid,
+            categoryId: categoryId,
+            accountId: sourceWallet.id,
+            recurrenceMode: recurrenceMode,
+            transactionOrigin: .profileTransfer,
+            linkedEntityID: mirrorId,
+            profileId: sourceProf.id,
+            targetProfileId: mainProf.id,
+            linkedProfileTransactionId: mirrorId
+        )
+
+        let mirrorTx = FinancialTransaction(
+            id: mirrorId,
+            name: mirrorTitle,
+            details: cleanTitle,
+            amount: amount,
+            date: date,
+            type: .income,
+            isPaid: isPaid,
+            categoryId: categoryId,
+            accountId: targetGlobalAccountId,
+            recurrenceMode: recurrenceMode,
+            transactionOrigin: .profileTransfer,
+            linkedEntityID: sourceId,
+            profileId: mainProf.id,
+            targetProfileId: sourceProf.id,
+            linkedProfileTransactionId: sourceId
+        )
+
+        transactions.append(sourceTx)
+        transactions.append(mirrorTx)
+        sortTransactions()
+        invalidateDerivedCaches()
+        saveToDisk()
+        cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: sourceTx.id, operation: .upsert, entity: sourceTx)
+        cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: mirrorTx.id, operation: .upsert, entity: mirrorTx)
+        return (sourceTx, mirrorTx)
+    }
+
+    public func syncMirroredProfileTransaction(from sourceTx: FinancialTransaction) {
+        guard let mirrorId = sourceTx.linkedProfileTransactionId,
+              let idx = transactions.firstIndex(where: { $0.id == mirrorId }) else {
+            return
+        }
+        transactions[idx].amount = sourceTx.amount
+        transactions[idx].date = sourceTx.date
+        transactions[idx].categoryId = sourceTx.categoryId
+        transactions[idx].isPaid = sourceTx.isPaid
+        transactions[idx].ignoreInConsolidated = sourceTx.ignoreInConsolidated
+        transactions[idx].recurrenceMode = sourceTx.recurrenceMode
+        cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactions[idx].id, operation: .upsert, entity: transactions[idx])
     }
 }

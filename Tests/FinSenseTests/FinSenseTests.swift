@@ -769,10 +769,10 @@ final class FinSenseTests: XCTestCase {
         let syncedTx = store.transactions.first(where: { $0.id == futureTx.id })!
         XCTAssertTrue(syncedTx.ignoreInConsolidated, "Quando investimento é consolidado, resgate futuro deve ter ignoreInConsolidated = true")
 
-        // 4. Alternar de volta para false:
-        store.toggleInvestmentConsolidated(inv.id)
+        // 4. Alternar de volta para false (desativando contabilização nos cálculos):
+        store.toggleInvestmentIncludedInCalculations(inv.id)
         let revertedTx = store.transactions.first(where: { $0.id == futureTx.id })!
-        XCTAssertFalse(revertedTx.ignoreInConsolidated, "Quando investimento sai do consolidado, resgate futuro passa a exibir")
+        XCTAssertFalse(revertedTx.ignoreInConsolidated, "Quando investimento sai do consolidado e dos cálculos, resgate futuro passa a exibir")
 
         // 5. Excluir a transação de resgate futuro:
         store.deleteTransaction(futureTx.id)
@@ -1064,5 +1064,112 @@ final class FinSenseTests: XCTestCase {
         XCTAssertEqual(recorded?.needsReview, true)
         XCTAssertEqual(recorded?.sourceApp, "apple_pay")
         XCTAssertEqual(recorded?.creditCardId, card.id)
+    }
+
+    @MainActor
+    func testIsolatedProfilesAndBidirectionalTransfer() {
+        let store = FinancialDataStore(customFileURL: tempDatabaseURL)
+        let mainId = store.mainProfile?.id
+        XCTAssertNotNil(mainId)
+        XCTAssertTrue(store.isActiveProfileMain)
+
+        store.createAccount(name: "Conta Global", initialBalance: 2000.0)
+        guard let globalAcc = store.activeAccounts.first else {
+            return XCTFail("Expected global account")
+        }
+
+        let secondary = store.createSecondaryProfile(name: "Clovis", icon: "person.crop.circle.fill", accentColorHex: "#8B5CF6")
+        XCTAssertNotNil(secondary.internalAccountId)
+        XCTAssertEqual(store.activeAccounts.count, 1) // Isolated from secondary wallet
+
+        let expenseCatId = store.categories.first(where: { $0.type == .expense })?.id ?? UUID()
+
+        // 1. Repasse Global -> Perfil (pendente primeiro)
+        guard let pair = store.createProfileTransfer(
+            name: "Mesada Clovis",
+            amount: 500.0,
+            date: Date(),
+            isPaid: false,
+            categoryId: expenseCatId,
+            sourceAccountId: globalAcc.id,
+            targetProfileId: secondary.id
+        ) else {
+            return XCTFail("Expected transfer pair")
+        }
+        XCTAssertEqual(pair.source.linkedProfileTransactionId, pair.mirror.id)
+        XCTAssertEqual(pair.mirror.linkedProfileTransactionId, pair.source.id)
+
+        // Saldo atual global não debitou ainda (previsto)
+        XCTAssertEqual(store.totalCheckingBalanceNow, 2000.0, accuracy: 0.01)
+
+        // Alterna para o perfil secundário: saldo atual 0, previsto 500
+        store.switchActiveProfile(to: secondary.id)
+        XCTAssertFalse(store.isActiveProfileMain)
+        XCTAssertEqual(store.totalCheckingBalanceNow, 0.0, accuracy: 0.01)
+        let secondarySummaryPending = store.buildUnifiedFinancialKPISummary(referenceDate: Date(), isAnnual: false)
+        XCTAssertEqual(secondarySummaryPending.projectedAccountBalance, 500.0, accuracy: 0.01)
+
+        // Volta ao Global e liquida o repasse -> reflete atomicamente na carteira do secundário
+        store.switchActiveProfile(to: mainId!)
+        XCTAssertTrue(store.toggleTransactionPaid(transactionId: pair.source.id))
+        XCTAssertEqual(store.totalCheckingBalanceNow, 1500.0, accuracy: 0.01)
+
+        store.switchActiveProfile(to: secondary.id)
+        XCTAssertEqual(store.totalCheckingBalanceNow, 500.0, accuracy: 0.01)
+
+        // 2. Devolução Perfil -> Global
+        guard let returnPair = store.createReturnToGlobalTransfer(
+            name: "Devolução",
+            amount: 150.0,
+            date: Date(),
+            isPaid: true,
+            categoryId: expenseCatId,
+            sourceProfileId: secondary.id,
+            targetGlobalAccountId: globalAcc.id
+        ) else {
+            return XCTFail("Expected return transfer pair")
+        }
+        XCTAssertEqual(store.totalCheckingBalanceNow, 350.0, accuracy: 0.01)
+
+        store.switchActiveProfile(to: mainId!)
+        XCTAssertEqual(store.totalCheckingBalanceNow, 1650.0, accuracy: 0.01)
+
+        // 3. Exclusão propaga atomicamente
+        store.deleteTransaction(returnPair.source.id)
+        XCTAssertEqual(store.totalCheckingBalanceNow, 1500.0, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testInvestmentIncludeInCalculationsDecoupledFromConsolidated() {
+        let store = FinancialDataStore(customFileURL: tempDatabaseURL)
+        store.createAccount(name: "Conta Corrente", initialBalance: 1000.0)
+        guard let acc = store.activeAccounts.first else {
+            return XCTFail("Expected account")
+        }
+
+        store.createInvestment(
+            name: "Reserva Oculta",
+            groupName: "Renda Fixa",
+            investmentAccountId: acc.id,
+            balance: 5000.0,
+            showInConsolidated: false,
+            includeInCalculations: true
+        )
+
+        // Oculto do saldo consolidado atual, mas contabilizado nos cálculos/projeções
+        XCTAssertEqual(store.consolidatedInvestmentsBalance, 0.0, accuracy: 0.01)
+        XCTAssertEqual(store.totalConsolidatedPatrimonyNow, 1000.0, accuracy: 0.01)
+        XCTAssertEqual(store.accumulatedConsolidatedBalance(throughMonth: Date(), includeProjectedUnpaid: true), 6000.0, accuracy: 0.01)
+
+        let summary = store.buildUnifiedFinancialKPISummary(referenceDate: Date(), isAnnual: false)
+        XCTAssertEqual(summary.projectedAccountBalance, 6000.0, accuracy: 0.01)
+
+        // Ao desativar "Contabilizar nos cálculos", deixa de entrar até nas projeções
+        if let invId = store.investments.first?.id {
+            store.toggleInvestmentIncludedInCalculations(invId)
+            XCTAssertEqual(store.accumulatedConsolidatedBalance(throughMonth: Date(), includeProjectedUnpaid: true), 1000.0, accuracy: 0.01)
+        } else {
+            XCTFail("Expected investment")
+        }
     }
 }

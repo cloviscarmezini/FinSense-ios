@@ -30,6 +30,70 @@ public struct BankPreset: Identifiable, Codable, Hashable {
     }
 }
 
+public struct FinancialProfile: Identifiable, Codable, Hashable {
+    public var id: UUID
+    public var name: String
+    public var icon: String
+    public var accentColorHex: String
+    public var isMain: Bool
+    public var internalAccountId: UUID?
+    public var isArchived: Bool
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        icon: String = "person.fill",
+        accentColorHex: String = "#2DD4BF",
+        isMain: Bool = false,
+        internalAccountId: UUID? = nil,
+        isArchived: Bool = false,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.icon = icon
+        self.accentColorHex = accentColorHex
+        self.isMain = isMain
+        self.internalAccountId = internalAccountId
+        self.isArchived = isArchived
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, icon, accentColorHex, isMain, internalAccountId, isArchived, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyKey.self)
+        self.id = (try? c.decode(UUID.self, forKey: AnyKey("id"))) ?? UUID()
+        self.name = (try? c.decodeIfPresent(String.self, forKey: AnyKey("name"))) ?? ""
+        self.icon = (try? c.decodeIfPresent(String.self, forKey: AnyKey("icon"))) ?? "person.fill"
+        self.accentColorHex = (try? c.decodeIfPresent(String.self, forKey: AnyKey("accentColorHex")))
+            ?? (try? c.decodeIfPresent(String.self, forKey: AnyKey("accent_color_hex"))) ?? "#2DD4BF"
+        self.isMain = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("isMain")))
+            ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("is_main"))) ?? false
+        self.internalAccountId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("internalAccountId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("internal_account_id")))
+        self.isArchived = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("isArchived")))
+            ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("is_archived"))) ?? false
+        self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
+            ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(icon, forKey: .icon)
+        try c.encode(accentColorHex, forKey: .accentColorHex)
+        try c.encode(isMain, forKey: .isMain)
+        try c.encodeIfPresent(internalAccountId, forKey: .internalAccountId)
+        try c.encode(isArchived, forKey: .isArchived)
+        try c.encode(createdAt, forKey: .createdAt)
+    }
+}
+
 public struct BankAccount: Identifiable, Codable, Hashable {
     public var id: UUID
     public var name: String
@@ -41,6 +105,7 @@ public struct BankAccount: Identifiable, Codable, Hashable {
     public var agency: String
     public var accountNumber: String
     public var currencyCode: String
+    public var profileId: UUID?
     public var createdAt: Date
 
     public init(
@@ -54,6 +119,7 @@ public struct BankAccount: Identifiable, Codable, Hashable {
         agency: String = "",
         accountNumber: String = "",
         currencyCode: String = "BRL",
+        profileId: UUID? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -66,11 +132,12 @@ public struct BankAccount: Identifiable, Codable, Hashable {
         self.agency = agency
         self.accountNumber = accountNumber
         self.currencyCode = currencyCode
+        self.profileId = profileId
         self.createdAt = createdAt
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, bankPresetId, customImagePath, iconSymbol, colorHex, initialBalance, agency, accountNumber, currencyCode, createdAt
+        case id, name, bankPresetId, customImagePath, iconSymbol, colorHex, initialBalance, agency, accountNumber, currencyCode, profileId, createdAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -92,6 +159,8 @@ public struct BankAccount: Identifiable, Codable, Hashable {
             ?? (try? c.decodeIfPresent(String.self, forKey: AnyKey("account_number"))) ?? ""
         self.currencyCode = (try? c.decodeIfPresent(String.self, forKey: AnyKey("currencyCode")))
             ?? (try? c.decodeIfPresent(String.self, forKey: AnyKey("currency_code"))) ?? "BRL"
+        self.profileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profileId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profile_id")))
         self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
             ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
     }
@@ -108,6 +177,7 @@ public struct BankAccount: Identifiable, Codable, Hashable {
         try c.encode(agency, forKey: .agency)
         try c.encode(accountNumber, forKey: .accountNumber)
         try c.encode(currencyCode, forKey: .currencyCode)
+        try c.encodeIfPresent(profileId, forKey: .profileId)
         try c.encode(createdAt, forKey: .createdAt)
     }
 }

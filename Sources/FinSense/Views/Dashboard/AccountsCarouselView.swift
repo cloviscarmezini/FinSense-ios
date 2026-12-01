@@ -40,7 +40,7 @@ public struct AccountsCarouselView: View {
             }
             .padding(.horizontal, 20)
 
-            if store.accounts.isEmpty {
+            if store.activeAccounts.isEmpty {
                 Button(action: onAddAccount) {
                     LiquidGlassCard(cornerRadius: 18, padding: 14) {
                         HStack(spacing: 12) {
@@ -64,7 +64,7 @@ public struct AccountsCarouselView: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        ForEach(store.accounts) { account in
+                        ForEach(store.activeAccounts) { account in
                             let balance = store.accountBalance(for: account.id)
                             LiquidGlassCard(cornerRadius: 18, padding: 14) {
                                 VStack(alignment: .leading, spacing: 10) {

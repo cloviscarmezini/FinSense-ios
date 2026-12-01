@@ -74,13 +74,30 @@ public struct InvestmentsManagerView: View {
                                                         .foregroundStyle(Color(hex: inv.colorHex))
                                                 }
 
-                                                VStack(alignment: .leading, spacing: 2) {
+                                                VStack(alignment: .leading, spacing: 3) {
                                                     Text(inv.name)
                                                         .font(.system(size: 15, weight: .bold))
                                                         .foregroundStyle(Color.primary)
-                                                    Text(inv.groupName)
-                                                        .font(.system(size: 11))
-                                                        .foregroundStyle(Color.secondary)
+                                                    HStack(spacing: 6) {
+                                                        Text(inv.groupName)
+                                                            .font(.system(size: 11))
+                                                            .foregroundStyle(Color.secondary)
+                                                        if inv.showInConsolidated {
+                                                            Text("Consolidado")
+                                                                .font(.system(size: 9.5, weight: .bold))
+                                                                .padding(.horizontal, 6)
+                                                                .padding(.vertical, 2)
+                                                                .background(Capsule().fill(Color(hex: "#10B981").opacity(0.15)))
+                                                                .foregroundStyle(Color(hex: "#10B981"))
+                                                        } else if inv.countsInProjectedCalculations {
+                                                            Text("Nos cálculos")
+                                                                .font(.system(size: 9.5, weight: .bold))
+                                                                .padding(.horizontal, 6)
+                                                                .padding(.vertical, 2)
+                                                                .background(Capsule().fill(Color(hex: "#0284C7").opacity(0.15)))
+                                                                .foregroundStyle(Color(hex: "#0284C7"))
+                                                        }
+                                                    }
                                                 }
 
                                                 Spacer()
@@ -184,6 +201,8 @@ public struct InvestmentEditorSheet: View {
     @State private var initialBalanceString: String = ""
     @State private var selectedAccountId: UUID = UUID()
     @State private var colorHex: String = "#10B981"
+    @State private var showInConsolidated: Bool = true
+    @State private var includeInCalculations: Bool = true
 
     public var body: some View {
         NavigationStack {
@@ -204,6 +223,32 @@ public struct InvestmentEditorSheet: View {
                         }
                     }
                 }
+
+                Section {
+                    Toggle("Exibir no consolidado", isOn: Binding(
+                        get: { showInConsolidated },
+                        set: { newValue in
+                            showInConsolidated = newValue
+                            if newValue {
+                                includeInCalculations = true
+                            }
+                        }
+                    ))
+
+                    Toggle("Contabilizar nos cálculos", isOn: Binding(
+                        get: { includeInCalculations },
+                        set: { newValue in
+                            includeInCalculations = newValue
+                            if !newValue {
+                                showInConsolidated = false
+                            }
+                        }
+                    ))
+                } header: {
+                    Text("Composição de Saldo")
+                } footer: {
+                    Text("Quando apenas \"Contabilizar nos cálculos\" está ativo, o ativo fica oculto do saldo consolidado atual, mas continua compondo projeções como o saldo previsto no fim do mês.")
+                }
             }
             .navigationTitle("Novo Investimento")
             .navigationBarTitleDisplayMode(.inline)
@@ -219,7 +264,9 @@ public struct InvestmentEditorSheet: View {
                             groupName: groupName,
                             investmentAccountId: selectedAccountId,
                             balance: bal,
-                            colorHex: colorHex
+                            colorHex: colorHex,
+                            showInConsolidated: showInConsolidated,
+                            includeInCalculations: includeInCalculations
                         )
                         dismiss()
                     }
@@ -525,19 +572,27 @@ public struct InvestmentDetailView: View {
                                     .font(.system(size: 12))
                                     .foregroundStyle(Color.secondary)
                             }
-
                             Spacer()
+                        }
 
+                        VStack(alignment: .leading, spacing: 8) {
                             Toggle(isOn: Binding(
                                 get: { inv.showInConsolidated },
                                 set: { _ in store.toggleInvestmentConsolidated(inv.id) }
                             )) {
-                                Text("Consolidado")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(Color.secondary)
+                                Text("Exibir no consolidado")
+                                    .font(.system(size: 12, weight: .medium))
                             }
                             .toggleStyle(.switch)
-                            .labelsHidden()
+
+                            Toggle(isOn: Binding(
+                                get: { inv.countsInProjectedCalculations },
+                                set: { _ in store.toggleInvestmentIncludedInCalculations(inv.id) }
+                            )) {
+                                Text("Contabilizar nos cálculos")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .toggleStyle(.switch)
                         }
 
                         if !inv.notes.isEmpty {

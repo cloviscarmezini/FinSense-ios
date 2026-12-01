@@ -27,21 +27,32 @@ public struct FinanceHubMainView: View {
                         // Módulos
                         VStack(spacing: 12) {
                             HubNavigationCard(
+                                title: "Perfis Financeiros",
+                                subtitle: "\(store.selectableProfiles.count) workspaces • Ativo: \(store.activeProfile?.name ?? "Casa")",
+                                iconSymbol: "person.2.circle.fill",
+                                iconColor: store.activeProfile?.accentColorHex ?? "#3B82F6"
+                            ) {
+                                ProfilesManagerView(store: store)
+                            }
+
+                            HubNavigationCard(
                                 title: "Contas Bancárias",
-                                subtitle: "\(store.accounts.count) contas • Saldo: \(AppFormatters.currency(store.totalCurrentBalance))",
+                                subtitle: "\(store.activeAccounts.count) contas • Saldo: \(AppFormatters.currency(store.totalCheckingBalanceNow))",
                                 iconSymbol: "building.columns.fill",
                                 iconColor: "#0284C7"
                             ) {
                                 AccountsManagerView(store: store, syncService: syncService)
                             }
 
-                            HubNavigationCard(
-                                title: "Cartões de Crédito",
-                                subtitle: "\(store.creditCards.count) \(store.creditCards.count == 1 ? "cartão" : "cartões") • Limite disp.: \(AppFormatters.currency(store.creditCards.reduce(0) { $0 + store.availableLimit(for: $1.id) }))",
-                                iconSymbol: "creditcard.fill",
-                                iconColor: "#6366F1"
-                            ) {
-                                CreditCardsManagerView(store: store, syncService: syncService)
+                            if store.isActiveProfileMain {
+                                HubNavigationCard(
+                                    title: "Cartões de Crédito",
+                                    subtitle: "\(store.creditCards.count) \(store.creditCards.count == 1 ? "cartão" : "cartões") • Limite disp.: \(AppFormatters.currency(store.creditCards.reduce(0) { $0 + store.availableLimit(for: $1.id) }))",
+                                    iconSymbol: "creditcard.fill",
+                                    iconColor: "#6366F1"
+                                ) {
+                                    CreditCardsManagerView(store: store, syncService: syncService)
+                                }
                             }
 
                             HubNavigationCard(
@@ -53,40 +64,42 @@ public struct FinanceHubMainView: View {
                                 CategoriesManagerView(store: store)
                             }
 
-                            HubNavigationCard(
-                                title: "Investimentos & Carteiras",
-                                subtitle: "\(store.investments.count) ativos • Total: \(AppFormatters.currency(store.totalInvestedAmount))",
-                                iconSymbol: "chart.line.uptrend.xyaxis.circle.fill",
-                                iconColor: "#10B981"
-                            ) {
-                                InvestmentsManagerView(store: store)
-                            }
+                            if store.isActiveProfileMain {
+                                HubNavigationCard(
+                                    title: "Investimentos & Carteiras",
+                                    subtitle: "\(store.investments.count) ativos • Total: \(AppFormatters.currency(store.totalInvestedAmount))",
+                                    iconSymbol: "chart.line.uptrend.xyaxis.circle.fill",
+                                    iconColor: "#10B981"
+                                ) {
+                                    InvestmentsManagerView(store: store)
+                                }
 
-                            HubNavigationCard(
-                                title: "Dívidas & Acordos",
-                                subtitle: "\(store.debts.filter { !$0.isPaid }.count) em aberto • Total: \(AppFormatters.currency(store.totalDebtAmount))",
-                                iconSymbol: "exclamationmark.shield.fill",
-                                iconColor: "#EF4444"
-                            ) {
-                                DebtsManagerView(store: store)
-                            }
+                                HubNavigationCard(
+                                    title: "Dívidas & Acordos",
+                                    subtitle: "\(store.debts.filter { !$0.isPaid }.count) em aberto • Total: \(AppFormatters.currency(store.totalDebtAmount))",
+                                    iconSymbol: "exclamationmark.shield.fill",
+                                    iconColor: "#EF4444"
+                                ) {
+                                    DebtsManagerView(store: store)
+                                }
 
-                            HubNavigationCard(
-                                title: "Empréstimos",
-                                subtitle: "\(store.contracts.filter { $0.kind == .loan }.count) ativos • Consignado e Pessoal",
-                                iconSymbol: "banknote.fill",
-                                iconColor: "#10B981"
-                            ) {
-                                CreditContractsView(store: store, kind: .loan)
-                            }
+                                HubNavigationCard(
+                                    title: "Empréstimos",
+                                    subtitle: "\(store.contracts.filter { $0.kind == .loan }.count) ativos • Consignado e Pessoal",
+                                    iconSymbol: "banknote.fill",
+                                    iconColor: "#10B981"
+                                ) {
+                                    CreditContractsView(store: store, kind: .loan)
+                                }
 
-                            HubNavigationCard(
-                                title: "Financiamentos",
-                                subtitle: "\(store.contracts.filter { $0.kind == .financing }.count) ativos • Imóvel e Carro (SAC/PRICE)",
-                                iconSymbol: "house.and.flag.fill",
-                                iconColor: "#F59E0B"
-                            ) {
-                                CreditContractsView(store: store, kind: .financing)
+                                HubNavigationCard(
+                                    title: "Financiamentos",
+                                    subtitle: "\(store.contracts.filter { $0.kind == .financing }.count) ativos • Imóvel e Carro (SAC/PRICE)",
+                                    iconSymbol: "house.and.flag.fill",
+                                    iconColor: "#F59E0B"
+                                ) {
+                                    CreditContractsView(store: store, kind: .financing)
+                                }
                             }
 
                             HubNavigationCard(

@@ -66,6 +66,7 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
     public var excludedYearMonthKeys: Set<Int>?
     public var quotaType: QuotaType
     public var linkedInvestmentId: UUID?
+    public var profileId: UUID?
     public var createdAt: Date
 
     public init(
@@ -83,6 +84,7 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
         excludedYearMonthKeys: Set<Int>? = nil,
         quotaType: QuotaType = .expense,
         linkedInvestmentId: UUID? = nil,
+        profileId: UUID? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -99,12 +101,13 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
         self.excludedYearMonthKeys = excludedYearMonthKeys
         self.quotaType = quotaType
         self.linkedInvestmentId = linkedInvestmentId
+        self.profileId = profileId
         self.createdAt = createdAt
     }
 
     enum CodingKeys: String, CodingKey {
         case id, seriesId, categoryId, name, iconSymbol, year, month, plannedQuantity, estimatedUnitPrice
-        case repeatForFutureMonths, monthlyOverrides, excludedYearMonthKeys, quotaType, linkedInvestmentId, createdAt
+        case repeatForFutureMonths, monthlyOverrides, excludedYearMonthKeys, quotaType, linkedInvestmentId, profileId, createdAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -139,6 +142,8 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
 
         self.linkedInvestmentId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("linkedInvestmentId")))
             ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("linked_investment_id")))
+        self.profileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profileId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profile_id")))
 
         self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
             ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
@@ -160,6 +165,7 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
         try c.encodeIfPresent(excludedYearMonthKeys, forKey: .excludedYearMonthKeys)
         try c.encode(quotaType.rawValue, forKey: .quotaType)
         try c.encodeIfPresent(linkedInvestmentId, forKey: .linkedInvestmentId)
+        try c.encodeIfPresent(profileId, forKey: .profileId)
         try c.encode(createdAt, forKey: .createdAt)
     }
 
