@@ -10,6 +10,13 @@ public enum TransactionFilterTab: String, CaseIterable, Identifiable {
     public var id: String { rawValue }
 }
 
+public enum TransactionsViewMode: String, CaseIterable, Identifiable {
+    case competence = "Competência"
+    case cash = "Caixa / Conferência"
+
+    public var id: String { rawValue }
+}
+
 public enum ExtratoSortOrder: String, CaseIterable, Identifiable {
     case dateDescending = "date_desc"
     case dateAscending = "date_asc"
@@ -56,7 +63,15 @@ public struct TransactionsListView: View {
         let yearMonthKey: Int
     }
 
+    private struct CreditCardShortcutContext: Identifiable {
+        let id = UUID()
+        let cardId: UUID
+        let yearMonthKey: Int
+    }
+
     @State private var selectedFilter: TransactionFilterTab = .all
+    @State private var viewMode: TransactionsViewMode = .competence
+    @State private var creditCardShortcutContext: CreditCardShortcutContext? = nil
     @AppStorage("extrato_sort_order") private var sortOrderRaw: String = ExtratoSortOrder.dateDescending.rawValue
     @State private var selectedCategoryFilter: UUID? = nil
     @State private var selectedAccountFilter: UUID? = nil
@@ -154,7 +169,18 @@ public struct TransactionsListView: View {
                                 }
                                 .pickerStyle(.segmented)
 
+                                Picker("Modo de visualização", selection: $viewMode) {
+                                    ForEach(TransactionsViewMode.allCases) { mode in
+                                        Text(mode.rawValue).tag(mode)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+
                                 sortAndFiltersBar
+
+                                if !store.activeCreditCards.isEmpty {
+                                    invoiceStatusStrip
+                                }
                             }
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
@@ -221,6 +247,9 @@ public struct TransactionsListView: View {
                                             },
                                             onLongPress: {
                                                 enterBulkSelection(with: tx)
+                                            },
+                                            onTapCardBadge: { cardId, ymKey in
+                                                creditCardShortcutContext = CreditCardShortcutContext(cardId: cardId, yearMonthKey: ymKey)
                                             }
                                         )
                                         .listRowBackground(Color.clear)
@@ -292,6 +321,16 @@ public struct TransactionsListView: View {
             }
             .sheet(item: $payingInvoiceContext) { ctx in
                 PayCreditCardInvoiceIOSSheet(store: store, card: ctx.card, summary: ctx.summary)
+            }
+            .sheet(item: $creditCardShortcutContext) { ctx in
+                NavigationStack {
+                    CreditCardsManagerView(
+                        store: store,
+                        syncService: syncService,
+                        initialCardId: ctx.cardId,
+                        initialInvoiceKey: ctx.yearMonthKey
+                    )
+                }
             }
             .sheet(isPresented: $isFilterSheetPresented) {
                 ExtratoFiltersSheet(
@@ -670,6 +709,10 @@ public struct TransactionsListView: View {
         case .pending: list = list.filter { !$0.isPaid }
         }
 
+        if viewMode == .cash {
+            list = list.filter { !$0.isCreditCardExpense }
+        }
+
         // Filtros avançados do modal (não persistentes)
         if let catId = selectedCategoryFilter {
             list = list.filter { $0.categoryId == catId }
@@ -924,6 +967,129 @@ public struct TransactionsListView: View {
         .padding(.horizontal, 20)
         .padding(.bottom, 74)
     }
+
+    private struct InvoiceStripChipItem: Identifiable {
+        let id: String
+        let card: CreditCard
+        let yearMonthKey: Int
+        let summary: CreditCardInvoiceSummary
+        let isDueInSelectedMonth: Bool
+        let dueDayText: String
+    }
+
+    private var invoiceStripChips: [InvoiceStripChipItem] {
+        let cal = store.calendar
+        let selComps = cal.dateComponents([.year, .month], from: store.selectedMonth)
+        guard let selYear = selComps.year, let selMonth = selComps.month else { return [] }
+        let selYM = selYear * 100 + selMonth
+        let monthTxs = store.transactions(for: store.selectedMonth)
+
+        let dateFmt = DateFormatter()
+        dateFmt.locale = Locale(identifier: "pt_BR")
+        dateFmt.dateFormat = "dd/MM"
+
+        var items: [InvoiceStripChipItem] = []
+        var seen = Set<String>()
+
+        for card in store.activeCreditCards {
+            if let dueSum = store.invoiceSummary(for: card.id, year: selYear, month: selMonth),
+               dueSum.totalAmount > 0.001 || dueSum.status == .paid {
+                let key = "\(card.id.uuidString)|\(selYM)"
+                if seen.insert(key).inserted {
+                    items.append(InvoiceStripChipItem(
+                        id: key,
+                        card: card,
+                        yearMonthKey: selYM,
+                        summary: dueSum,
+                        isDueInSelectedMonth: true,
+                        dueDayText: dateFmt.string(from: dueSum.dueDate)
+                    ))
+                }
+            }
+
+            let formingKeys = Set(monthTxs.compactMap { tx -> Int? in
+                guard tx.isCreditCardExpense, tx.creditCardId == card.id else { return nil }
+                return tx.creditCardInvoiceYearMonthKey
+            }).sorted()
+
+            for ym in formingKeys where ym != selYM {
+                let key = "\(card.id.uuidString)|\(ym)"
+                guard seen.insert(key).inserted else { continue }
+                let comps = CreditCardEngine.yearMonthComponents(fromKey: ym)
+                if let formSum = store.invoiceSummary(for: card.id, year: comps.year, month: comps.month),
+                   formSum.totalAmount > 0.001 || formSum.status == .paid {
+                    items.append(InvoiceStripChipItem(
+                        id: key,
+                        card: card,
+                        yearMonthKey: ym,
+                        summary: formSum,
+                        isDueInSelectedMonth: false,
+                        dueDayText: dateFmt.string(from: formSum.dueDate)
+                    ))
+                }
+            }
+        }
+        return items.sorted { a, b in
+            if a.isDueInSelectedMonth != b.isDueInSelectedMonth { return a.isDueInSelectedMonth }
+            if a.yearMonthKey != b.yearMonthKey { return a.yearMonthKey < b.yearMonthKey }
+            return a.card.name < b.card.name
+        }
+    }
+
+    @ViewBuilder
+    private var invoiceStatusStrip: some View {
+        let chips = invoiceStripChips
+        if !chips.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(chips) { item in
+                        let status = item.summary.status
+                        let statusLabel: String = {
+                            switch status {
+                            case .paid: return "Paga"
+                            case .closed: return "Fechada"
+                            case .open: return "Aberta"
+                            }
+                        }()
+                        let statusColor: Color = {
+                            switch status {
+                            case .paid: return Color(hex: "#10B981")
+                            case .closed: return Color(hex: "#F59E0B")
+                            case .open: return Color(hex: "#94A3B8")
+                            }
+                        }()
+                        let iconName = status == .paid ? "checkmark.circle.fill" : (status == .closed ? "exclamationmark.circle.fill" : "creditcard.fill")
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            creditCardShortcutContext = CreditCardShortcutContext(cardId: item.card.id, yearMonthKey: item.yearMonthKey)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: iconName)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(statusColor)
+                                Text("\(item.card.name) (Venc. \(item.dueDayText))")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color.primary)
+                                Text("· \(statusLabel) · \(AppFormatters.currency(item.summary.totalAmount))")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(statusColor)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule()
+                                    .fill(statusColor.opacity(0.10))
+                                    .overlay(Capsule().stroke(statusColor.opacity(0.26), lineWidth: 0.8))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
 }
 
 public struct TransactionRow: View {
@@ -936,6 +1102,7 @@ public struct TransactionRow: View {
     public var onTap: () -> Void
     public var onTogglePaid: (() -> Void)? = nil
     public var onLongPress: (() -> Void)? = nil
+    public var onTapCardBadge: ((UUID, Int) -> Void)? = nil
 
     public var body: some View {
         let cat = store.category(for: transaction.categoryId)
@@ -1052,23 +1219,66 @@ public struct TransactionRow: View {
                                     .foregroundStyle(Color.secondary)
                                     .lineLimit(1)
                             } else if transaction.isCreditCardExpense {
+                                let invoiceComps: (year: Int, month: Int)? = {
+                                    if let ymKey = transaction.creditCardInvoiceYearMonthKey {
+                                        return CreditCardEngine.yearMonthComponents(fromKey: ymKey)
+                                    }
+                                    if let cardId = transaction.creditCardId, let card {
+                                        let alloc = CreditCardEngine.allocateInvoice(forPurchaseDate: transaction.date, card: card, calendar: store.calendar)
+                                        return (alloc.year, alloc.month)
+                                    }
+                                    return nil
+                                }()
                                 let invStatus: CreditCardInvoiceStatus = {
                                     if let precomputedInvoiceStatus {
                                         return precomputedInvoiceStatus
                                     }
-                                    if let cardId = transaction.creditCardId, let ymKey = transaction.creditCardInvoiceYearMonthKey {
-                                        let comps = CreditCardEngine.yearMonthComponents(fromKey: ymKey)
+                                    if let cardId = transaction.creditCardId, let comps = invoiceComps {
                                         return store.invoiceSummary(for: cardId, year: comps.year, month: comps.month)?.status ?? .open
                                     }
                                     return .open
                                 }()
-                                Text("Na Fatura (\(invStatus.rawValue))")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .lineLimit(1)
-                                    .foregroundStyle(Color(hex: invStatus.colorHex))
+                                let shortLabel = invoiceComps.map { CreditCardEngine.shortInvoiceLabel(year: $0.year, month: $0.month, calendar: store.calendar) } ?? ""
+                                let badgeText: String = {
+                                    switch invStatus {
+                                    case .open:
+                                        return shortLabel.isEmpty ? "Fatura · Aberta" : "Fatura \(shortLabel) · Aberta"
+                                    case .closed:
+                                        return shortLabel.isEmpty ? "Fatura · Fechada" : "Fatura \(shortLabel) · Fechada"
+                                    case .paid:
+                                        return shortLabel.isEmpty ? "Fatura · Paga ✓" : "Fatura \(shortLabel) · Paga ✓"
+                                    }
+                                }()
+                                let badgeColor: Color = {
+                                    switch invStatus {
+                                    case .open: return Color(hex: "#94A3B8")
+                                    case .closed: return Color(hex: "#F59E0B")
+                                    case .paid: return Color(hex: "#10B981")
+                                    }
+                                }()
+
+                                Button {
+                                    if let cid = transaction.creditCardId, let comps = invoiceComps {
+                                        onTapCardBadge?(cid, comps.year * 100 + comps.month)
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: invStatus == .paid ? "checkmark.circle.fill" : (invStatus == .closed ? "exclamationmark.circle" : "creditcard"))
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                        Text(badgeText)
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(badgeColor)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
-                                    .background(Capsule().fill(Color(hex: invStatus.colorHex).opacity(0.16)))
+                                    .background(
+                                        Capsule()
+                                            .fill(badgeColor.opacity(invStatus == .open ? 0.10 : 0.12))
+                                            .overlay(Capsule().stroke(badgeColor.opacity(invStatus == .open ? 0.20 : 0.28), lineWidth: 0.7))
+                                    )
+                                }
+                                .buttonStyle(.plain)
                             } else if !isBulkSelectionMode, let onTogglePaid {
                                 Button {
                                     onTogglePaid()

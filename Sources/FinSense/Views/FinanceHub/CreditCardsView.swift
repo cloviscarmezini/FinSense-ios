@@ -5,6 +5,7 @@ public struct CreditCardsManagerView: View {
     @ObservedObject var store: FinancialDataStore
     @ObservedObject var syncService: CloudSyncService
 
+    private let initialInvoiceKey: Int?
     @State private var selectedCardId: UUID?
     @State private var selectedMonthKey: Int = {
         let cal = Calendar.current
@@ -23,11 +24,16 @@ public struct CreditCardsManagerView: View {
     public init(
         store: FinancialDataStore,
         syncService: CloudSyncService,
-        initialCardId: UUID? = nil
+        initialCardId: UUID? = nil,
+        initialInvoiceKey: Int? = nil
     ) {
         self.store = store
         self.syncService = syncService
+        self.initialInvoiceKey = initialInvoiceKey
         _selectedCardId = State(initialValue: initialCardId)
+        if let initialInvoiceKey {
+            _selectedMonthKey = State(initialValue: initialInvoiceKey)
+        }
     }
 
     private var activeCard: CreditCard? {
@@ -127,6 +133,10 @@ public struct CreditCardsManagerView: View {
         }
         guard let card = activeCard else { return }
         let months = store.allRelevantInvoiceMonths(for: card.id)
+        if let reqKey = initialInvoiceKey, months.contains(where: { $0.key == reqKey }) {
+            selectedMonthKey = reqKey
+            return
+        }
         if resetMonth || !months.contains(where: { $0.key == selectedMonthKey }) {
             let allocKey = CreditCardEngine.allocateInvoice(forPurchaseDate: Date(), card: card).yearMonthKey
             if months.contains(where: { $0.key == allocKey }) {
