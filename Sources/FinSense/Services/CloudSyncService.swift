@@ -567,8 +567,7 @@ public final class CloudSyncService: ObservableObject {
                 switch change.entityName {
                 case "financial_profiles":
                     if let item = try? decoder.decode(FinancialProfile.self, from: rawData) {
-                        if let idx = store.profiles.firstIndex(where: { $0.id == item.id }) { store.profiles[idx] = item }
-                        else { store.profiles.append(item) }
+                        mergeSyncedProfile(item, into: store)
                     }
                 case "financial_transactions":
                     if let item = try? decoder.decode(FinancialTransaction.self, from: rawData) {
@@ -668,11 +667,7 @@ public final class CloudSyncService: ObservableObject {
         if let profiles = deltas.financialProfiles {
             for item in profiles {
                 if outboxQueue.contains(where: { $0.entityId == item.id }) { continue }
-                if let idx = store.profiles.firstIndex(where: { $0.id == item.id }) {
-                    store.profiles[idx] = item
-                } else {
-                    store.profiles.append(item)
-                }
+                mergeSyncedProfile(item, into: store)
             }
         }
         if let txs = deltas.financialTransactions {
@@ -790,6 +785,35 @@ public final class CloudSyncService: ObservableObject {
         _ = store.migrateLegacyDataToMainProfileIfNeeded()
         store.saveToDisk()
         store.objectWillChange.send()
+    }
+
+    private func mergeSyncedProfile(_ item: FinancialProfile, into store: FinancialDataStore) {
+        if let idx = store.profiles.firstIndex(where: { $0.id == item.id }) {
+            store.profiles[idx] = item
+            return
+        }
+        if item.isMain, let localMainIdx = store.profiles.firstIndex(where: { $0.isMain }) {
+            let oldMainId = store.profiles[localMainIdx].id
+            store.profiles[localMainIdx] = item
+            for i in store.accounts.indices where store.accounts[i].profileId == oldMainId {
+                store.accounts[i].profileId = item.id
+            }
+            for i in store.transactions.indices {
+                if store.transactions[i].profileId == oldMainId { store.transactions[i].profileId = item.id }
+                if store.transactions[i].targetProfileId == oldMainId { store.transactions[i].targetProfileId = item.id }
+            }
+            for i in store.provisions.indices where store.provisions[i].profileId == oldMainId {
+                store.provisions[i].profileId = item.id
+            }
+            for i in store.categoryQuotas.indices where store.categoryQuotas[i].profileId == oldMainId {
+                store.categoryQuotas[i].profileId = item.id
+            }
+            if store.activeProfileId == oldMainId {
+                store.activeProfileId = item.id
+            }
+            return
+        }
+        store.profiles.append(item)
     }
 
     private func saveOutboxQueue() {

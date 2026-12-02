@@ -6251,6 +6251,37 @@ extension FinancialDataStore {
         let main: FinancialProfile
         if let existingMain = profiles.first(where: { $0.isMain }) {
             main = existingMain
+            let duplicateMainIds = Set(profiles.filter { $0.isMain && $0.id != main.id }.map(\.id))
+            if !duplicateMainIds.isEmpty {
+                for i in accounts.indices {
+                    if let pid = accounts[i].profileId, duplicateMainIds.contains(pid) {
+                        accounts[i].profileId = main.id
+                    }
+                }
+                for i in transactions.indices {
+                    if let pid = transactions[i].profileId, duplicateMainIds.contains(pid) {
+                        transactions[i].profileId = main.id
+                    }
+                    if let tpid = transactions[i].targetProfileId, duplicateMainIds.contains(tpid) {
+                        transactions[i].targetProfileId = main.id
+                    }
+                }
+                for i in provisions.indices {
+                    if let pid = provisions[i].profileId, duplicateMainIds.contains(pid) {
+                        provisions[i].profileId = main.id
+                    }
+                }
+                for i in categoryQuotas.indices {
+                    if let pid = categoryQuotas[i].profileId, duplicateMainIds.contains(pid) {
+                        categoryQuotas[i].profileId = main.id
+                    }
+                }
+                if duplicateMainIds.contains(activeProfileId) {
+                    activeProfileId = main.id
+                }
+                profiles.removeAll { duplicateMainIds.contains($0.id) }
+                mutated = true
+            }
         } else {
             let createdMain = FinancialProfile(
                 name: "Casa",
