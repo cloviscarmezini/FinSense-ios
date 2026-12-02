@@ -169,18 +169,7 @@ public struct TransactionsListView: View {
                                 }
                                 .pickerStyle(.segmented)
 
-                                Picker("Modo de visualização", selection: $viewMode) {
-                                    ForEach(TransactionsViewMode.allCases) { mode in
-                                        Text(mode.rawValue).tag(mode)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-
                                 sortAndFiltersBar
-
-                                if !store.activeCreditCards.isEmpty {
-                                    invoiceStatusStrip
-                                }
                             }
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
@@ -338,7 +327,8 @@ public struct TransactionsListView: View {
                     selectedCategoryId: $selectedCategoryFilter,
                     selectedAccountId: $selectedAccountFilter,
                     selectedCreditCardId: $selectedCreditCardFilter,
-                    onlyNeedsReview: $onlyNeedsReviewFilter
+                    onlyNeedsReview: $onlyNeedsReviewFilter,
+                    viewMode: $viewMode
                 )
             }
             .onDisappear {
@@ -348,6 +338,7 @@ public struct TransactionsListView: View {
                     selectedAccountFilter = nil
                     selectedCreditCardFilter = nil
                     onlyNeedsReviewFilter = false
+                    viewMode = .competence
                 }
             }
             .alert(
@@ -557,6 +548,7 @@ public struct TransactionsListView: View {
         if selectedAccountFilter != nil { count += 1 }
         if selectedCreditCardFilter != nil { count += 1 }
         if onlyNeedsReviewFilter { count += 1 }
+        if viewMode != .competence { count += 1 }
         return count
     }
 
@@ -966,129 +958,6 @@ public struct TransactionsListView: View {
         )
         .padding(.horizontal, 20)
         .padding(.bottom, 74)
-    }
-
-    private struct InvoiceStripChipItem: Identifiable {
-        let id: String
-        let card: CreditCard
-        let yearMonthKey: Int
-        let summary: CreditCardInvoiceSummary
-        let isDueInSelectedMonth: Bool
-        let dueDayText: String
-    }
-
-    private var invoiceStripChips: [InvoiceStripChipItem] {
-        let cal = store.calendar
-        let selComps = cal.dateComponents([.year, .month], from: store.selectedMonth)
-        guard let selYear = selComps.year, let selMonth = selComps.month else { return [] }
-        let selYM = selYear * 100 + selMonth
-        let monthTxs = store.transactions(for: store.selectedMonth)
-
-        let dateFmt = DateFormatter()
-        dateFmt.locale = Locale(identifier: "pt_BR")
-        dateFmt.dateFormat = "dd/MM"
-
-        var items: [InvoiceStripChipItem] = []
-        var seen = Set<String>()
-
-        for card in store.activeCreditCards {
-            if let dueSum = store.invoiceSummary(for: card.id, year: selYear, month: selMonth),
-               dueSum.totalAmount > 0.001 || dueSum.status == .paid {
-                let key = "\(card.id.uuidString)|\(selYM)"
-                if seen.insert(key).inserted {
-                    items.append(InvoiceStripChipItem(
-                        id: key,
-                        card: card,
-                        yearMonthKey: selYM,
-                        summary: dueSum,
-                        isDueInSelectedMonth: true,
-                        dueDayText: dateFmt.string(from: dueSum.dueDate)
-                    ))
-                }
-            }
-
-            let formingKeys = Set(monthTxs.compactMap { tx -> Int? in
-                guard tx.isCreditCardExpense, tx.creditCardId == card.id else { return nil }
-                return tx.creditCardInvoiceYearMonthKey
-            }).sorted()
-
-            for ym in formingKeys where ym != selYM {
-                let key = "\(card.id.uuidString)|\(ym)"
-                guard seen.insert(key).inserted else { continue }
-                let comps = CreditCardEngine.yearMonthComponents(fromKey: ym)
-                if let formSum = store.invoiceSummary(for: card.id, year: comps.year, month: comps.month),
-                   formSum.totalAmount > 0.001 || formSum.status == .paid {
-                    items.append(InvoiceStripChipItem(
-                        id: key,
-                        card: card,
-                        yearMonthKey: ym,
-                        summary: formSum,
-                        isDueInSelectedMonth: false,
-                        dueDayText: dateFmt.string(from: formSum.dueDate)
-                    ))
-                }
-            }
-        }
-        return items.sorted { a, b in
-            if a.isDueInSelectedMonth != b.isDueInSelectedMonth { return a.isDueInSelectedMonth }
-            if a.yearMonthKey != b.yearMonthKey { return a.yearMonthKey < b.yearMonthKey }
-            return a.card.name < b.card.name
-        }
-    }
-
-    @ViewBuilder
-    private var invoiceStatusStrip: some View {
-        let chips = invoiceStripChips
-        if !chips.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(chips) { item in
-                        let status = item.summary.status
-                        let statusLabel: String = {
-                            switch status {
-                            case .paid: return "Paga"
-                            case .closed: return "Fechada"
-                            case .open: return "Aberta"
-                            }
-                        }()
-                        let statusColor: Color = {
-                            switch status {
-                            case .paid: return Color(hex: "#10B981")
-                            case .closed: return Color(hex: "#F59E0B")
-                            case .open: return Color(hex: "#94A3B8")
-                            }
-                        }()
-                        let iconName = status == .paid ? "checkmark.circle.fill" : (status == .closed ? "exclamationmark.circle.fill" : "creditcard.fill")
-
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            creditCardShortcutContext = CreditCardShortcutContext(cardId: item.card.id, yearMonthKey: item.yearMonthKey)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: iconName)
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(statusColor)
-                                Text("\(item.card.name) (Venc. \(item.dueDayText))")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(Color.primary)
-                                Text("· \(statusLabel) · \(AppFormatters.currency(item.summary.totalAmount))")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(statusColor)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule()
-                                    .fill(statusColor.opacity(0.10))
-                                    .overlay(Capsule().stroke(statusColor.opacity(0.26), lineWidth: 0.8))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-        }
     }
 }
 
@@ -1512,11 +1381,21 @@ public struct ExtratoFiltersSheet: View {
     @Binding var selectedAccountId: UUID?
     @Binding var selectedCreditCardId: UUID?
     @Binding var onlyNeedsReview: Bool
+    @Binding var viewMode: TransactionsViewMode
     @Environment(\.dismiss) private var dismiss
 
     public var body: some View {
         NavigationStack {
             Form {
+                Section("Regime de Visualização") {
+                    Picker("Regime", selection: $viewMode) {
+                        ForEach(TransactionsViewMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
                 Section("Categoria") {
                     Picker("Categoria", selection: $selectedCategoryId) {
                         Text("Todas as categorias").tag(UUID?.none)
@@ -1556,6 +1435,7 @@ public struct ExtratoFiltersSheet: View {
                         selectedAccountId = nil
                         selectedCreditCardId = nil
                         onlyNeedsReview = false
+                        viewMode = .competence
                     } label: {
                         HStack {
                             Spacer()
