@@ -134,39 +134,6 @@ public struct DashboardView: View {
                     .font(.system(size: 26, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.primary)
 
-                if store.selectableProfiles.count > 1, let active = store.activeProfile {
-                    Menu {
-                        ForEach(store.selectableProfiles) { profile in
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                store.switchActiveProfile(to: profile.id)
-                            } label: {
-                                HStack {
-                                    Label(profile.name, systemImage: profile.icon)
-                                    if profile.id == active.id {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: active.icon)
-                                .font(.system(size: 11, weight: .bold))
-                            Text(active.name)
-                                .font(.system(size: 11, weight: .bold))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8, weight: .bold))
-                        }
-                        .foregroundStyle(Color(hex: active.accentColorHex))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Color(hex: active.accentColorHex).opacity(0.16)))
-                        .overlay(Capsule().stroke(Color(hex: active.accentColorHex).opacity(0.35), lineWidth: 0.8))
-                    }
-                }
-
                 Spacer()
 
                 // Atalho global de Cenário (Real Base vs Com Planejamento)
@@ -264,6 +231,44 @@ public struct DashboardView: View {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 20)
+
+            if store.selectableProfiles.count > 1, let active = store.activeProfile {
+                HStack {
+                    Menu {
+                        ForEach(store.selectableProfiles) { profile in
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                store.switchActiveProfile(to: profile.id)
+                            } label: {
+                                HStack {
+                                    Label(profile.name, systemImage: profile.icon)
+                                    if profile.id == active.id {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: active.icon)
+                                .font(.system(size: 12, weight: .bold))
+                            Text("Workspace: \(active.name)")
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .foregroundStyle(Color(hex: active.accentColorHex))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color(hex: active.accentColorHex).opacity(0.16)))
+                        .overlay(Capsule().stroke(Color(hex: active.accentColorHex).opacity(0.35), lineWidth: 0.8))
+                    }
+
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+            }
 
             // Barra dedicada de troca de Mês / Ano (largura total para nunca achatar)
             PeriodNavigatorBar(
