@@ -630,6 +630,7 @@ public final class CloudSyncService: ObservableObject {
             }
         }
         _ = store.migrateLegacyDataToMainProfileIfNeeded()
+        store.invalidateDerivedCaches()
         store.saveToDisk()
         store.objectWillChange.send()
     }
@@ -783,6 +784,7 @@ public final class CloudSyncService: ObservableObject {
         }
 
         _ = store.migrateLegacyDataToMainProfileIfNeeded()
+        store.invalidateDerivedCaches()
         store.saveToDisk()
         store.objectWillChange.send()
     }

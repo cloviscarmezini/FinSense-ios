@@ -4495,12 +4495,16 @@ public final class FinancialDataStore: ObservableObject {
             guard planned > 0 && unitPrice > 0 else { continue }
             let ruleName = override?.name ?? rule.name
 
-            let linkedTxs = transactionsForMonth(monthReference).filter { tx in
+            let linkedTxs = activeTransactions.filter { tx in
+                guard !tx.ignoreInConsolidated, !tx.isCreditCardInvoicePayment, tx.type == .expense else { return false }
                 if tx.linkedQuotaId == rule.id || tx.linkedQuotaId == rule.seriesId {
-                    return true
+                    if let quotaMonthKey = tx.linkedQuotaYearMonthKey {
+                        return quotaMonthKey == ymKey
+                    }
+                    return isInMonth(tx.date, monthReference: monthReference)
                 }
                 if rule.quotaType == .investment, let linkedInvId = rule.linkedInvestmentId {
-                    return tx.linkedInvestmentId == linkedInvId && tx.transactionOrigin == .investmentDeposit
+                    return tx.linkedInvestmentId == linkedInvId && tx.transactionOrigin == .investmentDeposit && isInMonth(tx.date, monthReference: monthReference)
                 }
                 return false
             }
@@ -4923,16 +4927,32 @@ public final class FinancialDataStore: ObservableObject {
         )
     }
 
+    @discardableResult
     public func redeemQuotaUnits(
         quotaId: UUID,
         units: Int,
         accountId: UUID,
         date: Date = Date(),
         unitPriceOverride: Double? = nil
-    ) {
-        guard let rule = categoryQuotas.first(where: { $0.id == quotaId || $0.seriesId == quotaId }) else { return }
-        let effectivePrice = max(0.0, unitPriceOverride ?? rule.estimatedUnitPrice)
-        let totalAmount = Double(units) * effectivePrice
+    ) -> FinancialTransaction? {
+        let dateComps = calendar.dateComponents([.year, .month], from: date)
+        let targetYear = dateComps.year ?? calendar.component(.year, from: effectiveCurrentDate)
+        let targetMonth = dateComps.month ?? calendar.component(.month, from: effectiveCurrentDate)
+        let targetYMKey = targetYear * 100 + targetMonth
+
+        let matchingCandidates = (activeCategoryQuotas.filter { $0.id == quotaId || $0.seriesId == quotaId })
+        let fallbackCandidates = matchingCandidates.isEmpty ? categoryQuotas.filter { $0.id == quotaId || $0.seriesId == quotaId } : matchingCandidates
+        guard let rule = fallbackCandidates.first(where: { $0.id == quotaId })
+            ?? fallbackCandidates.filter({ $0.yearMonthKey <= targetYMKey }).max(by: { $0.yearMonthKey < $1.yearMonthKey })
+            ?? fallbackCandidates.first else {
+            return nil
+        }
+
+        let monthOverride = rule.monthlyOverrides?[targetYMKey]
+        let effectiveName = monthOverride?.name ?? rule.name
+        let effectivePrice = max(0.0, unitPriceOverride ?? monthOverride?.estimatedUnitPrice ?? rule.estimatedUnitPrice)
+        let cleanUnits = max(1, units)
+        let totalAmount = Double(cleanUnits) * effectivePrice
         let isInvestment = rule.quotaType == .investment
         let catId: UUID = {
             if isInvestment {
@@ -4941,8 +4961,9 @@ public final class FinancialDataStore: ObservableObject {
             return rule.categoryId
         }()
         let txOrigin: TransactionOrigin = isInvestment ? .investmentDeposit : .quotaAllocation
-        let txTitle = isInvestment ? "Aporte: \(rule.name)" : "\(rule.name) (\(units) un.)"
+        let txTitle = isInvestment ? "Aporte: \(effectiveName)" : "\(effectiveName) (\(cleanUnits) un.)"
         let txDetails = isInvestment ? "Aporte via planejamento de investimento" : "Baixa de cota"
+        let resolvedProfileId = rule.profileId ?? account(for: accountId)?.profileId ?? activeProfileId
 
         let tx = createTransaction(
             name: txTitle,
@@ -4955,10 +4976,11 @@ public final class FinancialDataStore: ObservableObject {
             accountId: accountId,
             linkedInvestmentId: isInvestment ? rule.linkedInvestmentId : nil,
             linkedQuotaId: rule.seriesId,
-            linkedQuotaUnits: units,
-            linkedQuotaYearMonthKey: rule.yearMonthKey,
+            linkedQuotaUnits: cleanUnits,
+            linkedQuotaYearMonthKey: targetYMKey,
             transactionOrigin: txOrigin,
-            linkedEntityID: isInvestment ? rule.linkedInvestmentId : nil
+            linkedEntityID: isInvestment ? rule.linkedInvestmentId : rule.seriesId,
+            profileId: resolvedProfileId
         )
 
         if isInvestment, let invId = rule.linkedInvestmentId, let idx = investments.firstIndex(where: { $0.id == invId }) {
@@ -4976,6 +4998,7 @@ public final class FinancialDataStore: ObservableObject {
             saveToDisk()
             cloudSyncService?.recordLocalMutation(entityName: "investment_items", entityId: invId, operation: .upsert, entity: investments[idx])
         }
+        return tx
     }
 
     public func calculateProvisionEnvelopes(for month: Date) -> [CategoryProvisionEnvelope] {

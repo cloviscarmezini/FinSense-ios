@@ -102,6 +102,7 @@ FinSense-ios (Mobile App)
 
 ### 2.4. Orçamentos, Tetos e Cotas
 - Gestão de provisões por categoria e cotas de itens específicos.
+- `redeemQuotaUnits` grava `linkedQuotaYearMonthKey` com o mês efetivo da baixa (`date`), `profileId` resolvido para a regra/conta/perfil ativo e `RedeemQuotaSheet` lista exclusivamente `store.activeAccounts`, garantindo consistência no card, no extrato e após sync com o Desktop.
 - Escopos temporais de exclusão/alteração:
   - `.onlyThisMonth`: Modifica apenas o mês corrente.
   - `.fromThisMonthOnward`: Encerra a cota daquele mês em diante, preservando o passado.
@@ -110,7 +111,7 @@ FinSense-ios (Mobile App)
 ### 2.5. Sincronização Cloud Two-Way e Status Leve
 - Persistência offline-first com fila local de mutações.
 - Consulta ultra-rápida de status (`/api/v1/sync/status`) com ETag para atualizar o ícone de sincronização na barra superior sem travar a navegação.
-- Atualização manual via toque no cabeçalho ou pull-to-refresh.
+- Atualização manual via toque no cabeçalho ou pull-to-refresh, invalidando caches derivados (`invalidateDerivedCaches()`) ao aplicar deltas e mudanças remotas.
 
 ### 2.6. Automação Apple Pay + App Intents & Paridade de Modelo
 - `LogApplePayTransactionIntent` e `FinSenseShortcuts` permitem disparo automático pelo app Atalhos (gatilho Wallet / Transação) passando valor, estabelecimento, nome do cartão e data.
