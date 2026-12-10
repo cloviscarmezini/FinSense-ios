@@ -480,7 +480,6 @@ public struct RedeemQuotaSheet: View {
     public var body: some View {
         let isInvestment = envelope.quotaType == .investment
         let investmentName = store.investments.first(where: { $0.id == envelope.linkedInvestmentId })?.name ?? envelope.name
-        let availableAccounts = store.activeAccounts
 
         NavigationStack {
             Form {
@@ -499,7 +498,7 @@ public struct RedeemQuotaSheet: View {
                         }
 
                         Picker("Conta de Pagamento (Saída)", selection: $selectedAccountId) {
-                            ForEach(availableAccounts) { acc in
+                            ForEach(store.accounts) { acc in
                                 Text(acc.name).tag(acc.id)
                             }
                         }
@@ -520,7 +519,7 @@ public struct RedeemQuotaSheet: View {
                         }
 
                         Picker("Conta de Pagamento", selection: $selectedAccountId) {
-                            ForEach(availableAccounts) { acc in
+                            ForEach(store.accounts) { acc in
                                 Text(acc.name).tag(acc.id)
                             }
                         }
@@ -535,31 +534,21 @@ public struct RedeemQuotaSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isInvestment ? "Confirmar Aporte" : "Confirmar Baixa") {
-                        let customAmount = isInvestment
-                            ? (AppFormatters.parseAmount(customAmountString) ?? envelope.estimatedUnitPrice)
-                            : envelope.estimatedUnitPrice
-                        let effectiveDate = store.isInMonth(store.effectiveCurrentDate, monthReference: store.selectedMonth)
-                            ? store.effectiveCurrentDate
-                            : store.selectedMonth
+                        let customAmount = isInvestment ? (AppFormatters.parseAmount(customAmountString) ?? envelope.estimatedUnitPrice) : nil
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         store.redeemQuotaUnits(
                             quotaId: envelope.rule.id,
                             units: isInvestment ? 1 : units,
                             accountId: selectedAccountId,
-                            date: effectiveDate,
                             unitPriceOverride: customAmount
                         )
                         dismiss()
                     }
-                    .disabled(
-                        availableAccounts.isEmpty ||
-                        !availableAccounts.contains(where: { $0.id == selectedAccountId }) ||
-                        (isInvestment && (AppFormatters.parseAmount(customAmountString) ?? 0.0) <= 0)
-                    )
+                    .disabled(isInvestment ? ((AppFormatters.parseAmount(customAmountString) ?? 0.0) <= 0) : false)
                 }
             }
             .onAppear {
-                if !availableAccounts.contains(where: { $0.id == selectedAccountId }), let first = availableAccounts.first {
+                if let first = store.accounts.first {
                     selectedAccountId = first.id
                 }
                 if isInvestment && customAmountString.isEmpty {
