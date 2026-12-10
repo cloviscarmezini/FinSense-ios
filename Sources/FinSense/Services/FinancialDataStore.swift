@@ -4495,8 +4495,11 @@ public final class FinancialDataStore: ObservableObject {
             guard planned > 0 && unitPrice > 0 else { continue }
             let ruleName = override?.name ?? rule.name
 
+            let seriesRuleIds = Set(seriesRules.map(\.id)).union([rule.seriesId])
             let linkedTxs = transactionsForMonth(monthReference).filter { tx in
-                if tx.linkedQuotaId == rule.id || tx.linkedQuotaId == rule.seriesId {
+                guard !tx.ignoreInConsolidated, !tx.isCreditCardInvoicePayment, tx.type == .expense else { return false }
+                if let effectiveQuotaId = tx.linkedQuotaId ?? (tx.transactionOrigin == .quotaAllocation ? tx.linkedEntityID : nil),
+                   seriesRuleIds.contains(effectiveQuotaId) {
                     return true
                 }
                 if rule.quotaType == .investment, let linkedInvId = rule.linkedInvestmentId {
@@ -4504,7 +4507,7 @@ public final class FinancialDataStore: ObservableObject {
                 }
                 return false
             }
-            let consumed = linkedTxs.reduce(0) { $0 + ($1.linkedQuotaUnits ?? 1) }
+            let consumed = linkedTxs.reduce(0) { $0 + max(1, $1.linkedQuotaUnits ?? 1) }
             let realized = linkedTxs.reduce(0.0) { $0 + $1.amount }
 
             let env = CategoryQuotaEnvelope(
@@ -4944,6 +4947,9 @@ public final class FinancialDataStore: ObservableObject {
         let txTitle = isInvestment ? "Aporte: \(rule.name)" : "\(rule.name) (\(units) un.)"
         let txDetails = isInvestment ? "Aporte via planejamento de investimento" : "Baixa de cota"
 
+        let dateComps = calendar.dateComponents([.year, .month], from: date)
+        let resolvedYMKey = ((dateComps.year ?? rule.year) * 100) + (dateComps.month ?? rule.month)
+
         let tx = createTransaction(
             name: txTitle,
             details: txDetails,
@@ -4956,9 +4962,9 @@ public final class FinancialDataStore: ObservableObject {
             linkedInvestmentId: isInvestment ? rule.linkedInvestmentId : nil,
             linkedQuotaId: rule.seriesId,
             linkedQuotaUnits: units,
-            linkedQuotaYearMonthKey: rule.yearMonthKey,
+            linkedQuotaYearMonthKey: resolvedYMKey,
             transactionOrigin: txOrigin,
-            linkedEntityID: isInvestment ? rule.linkedInvestmentId : nil
+            linkedEntityID: isInvestment ? rule.linkedInvestmentId : rule.seriesId
         )
 
         if isInvestment, let invId = rule.linkedInvestmentId, let idx = investments.firstIndex(where: { $0.id == invId }) {

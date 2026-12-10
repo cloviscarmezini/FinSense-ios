@@ -113,8 +113,17 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
             ?? (try? c.decodeIfPresent(Double.self, forKey: AnyKey("estimated_amount"))) ?? 0.0)
         self.repeatForFutureMonths = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("repeatForFutureMonths")))
             ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("repeat_for_future_months"))) ?? true
-        self.monthlyOverrides = (try? c.decodeIfPresent([Int: Double].self, forKey: AnyKey("monthlyOverrides")))
-            ?? (try? c.decodeIfPresent([Int: Double].self, forKey: AnyKey("monthly_overrides")))
+        if let strMap = (try? c.decodeIfPresent([String: Double].self, forKey: AnyKey("monthlyOverrides")))
+            ?? (try? c.decodeIfPresent([String: Double].self, forKey: AnyKey("monthly_overrides"))) {
+            var converted: [Int: Double] = [:]
+            for (k, v) in strMap {
+                if let intKey = Int(k) { converted[intKey] = v }
+            }
+            self.monthlyOverrides = converted.isEmpty ? nil : converted
+        } else {
+            self.monthlyOverrides = (try? c.decodeIfPresent([Int: Double].self, forKey: AnyKey("monthlyOverrides")))
+                ?? (try? c.decodeIfPresent([Int: Double].self, forKey: AnyKey("monthly_overrides")))
+        }
         self.excludedYearMonthKeys = (try? c.decodeIfPresent(Set<Int>.self, forKey: AnyKey("excludedYearMonthKeys")))
             ?? (try? c.decodeIfPresent(Set<Int>.self, forKey: AnyKey("excluded_year_month_keys")))
         self.profileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profileId")))
@@ -131,7 +140,10 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
         try c.encode(month, forKey: .month)
         try c.encode(estimatedAmount, forKey: .estimatedAmount)
         try c.encode(repeatForFutureMonths, forKey: .repeatForFutureMonths)
-        try c.encodeIfPresent(monthlyOverrides, forKey: .monthlyOverrides)
+        if let overrides = monthlyOverrides {
+            let stringKeyed = Dictionary(uniqueKeysWithValues: overrides.map { (String($0.key), $0.value) })
+            try c.encode(stringKeyed, forKey: .monthlyOverrides)
+        }
         try c.encodeIfPresent(excludedYearMonthKeys, forKey: .excludedYearMonthKeys)
         try c.encodeIfPresent(profileId, forKey: .profileId)
         try c.encode(createdAt, forKey: .createdAt)

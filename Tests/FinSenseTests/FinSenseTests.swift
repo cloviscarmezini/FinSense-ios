@@ -1172,4 +1172,102 @@ final class FinSenseTests: XCTestCase {
             XCTFail("Expected investment")
         }
     }
+
+    @MainActor
+    func testDesktopQuotaSyncOverridesAndLinkedEntityFallbackUpdatesQuotaCard() throws {
+        let store = FinancialDataStore(customFileURL: tempDatabaseURL)
+        store.createAccount(name: "Itaú", initialBalance: 1000.0)
+        guard let acc = store.activeAccounts.first,
+              let cat = store.categories.first(where: { $0.type == .expense }) else {
+            return XCTFail("Expected account and expense category")
+        }
+
+        let cal = store.calendar
+        let dec2026 = cal.date(from: DateComponents(year: 2026, month: 12, day: 10))!
+        store.selectedMonth = dec2026
+
+        let rule = CategoryQuotaRule(
+            categoryId: cat.id,
+            name: "Galão de Água",
+            year: 2026,
+            month: 12,
+            plannedQuantity: 4,
+            estimatedUnitPrice: 25.0,
+            repeatForFutureMonths: true,
+            monthlyOverrides: [202612: CategoryQuotaMonthlyOverride(name: "Galão 20L", plannedQuantity: 5, estimatedUnitPrice: 28.0)],
+            profileId: store.activeProfileId
+        )
+
+        let enc = JSONEncoder()
+        enc.keyEncodingStrategy = .convertToSnakeCase
+        enc.dateEncodingStrategy = .iso8601
+        let ruleData = try enc.encode(rule)
+        let ruleObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: ruleData) as? [String: Any])
+        let overridesObj = try XCTUnwrap(ruleObj["monthly_overrides"] as? [String: Any], "monthly_overrides deve ser objeto JSON string-keyed")
+        XCTAssertNotNil(overridesObj["202612"])
+
+        let decodedRule = try BackendAPIClient.makeFlexibleDateDecoder().decode(CategoryQuotaRule.self, from: ruleData)
+        XCTAssertEqual(decodedRule.monthlyOverrides?[202612]?.plannedQuantity, 5)
+        store.categoryQuotas.append(decodedRule)
+
+        // Simula delta vindo do Postgres com timestamp ISO com fração de segundos, e também fallback sem linked_quota_id
+        let txJsonWithFraction = """
+        {
+          "financial_transactions": [
+            {
+              "id": "\(UUID().uuidString)",
+              "account_id": "\(acc.id.uuidString)",
+              "category_id": "\(cat.id.uuidString)",
+              "name": "Galão 20L (2 un.)",
+              "details": "Baixa desktop",
+              "amount": 56.0,
+              "date": "2026-12-10T15:30:45.123456+00:00",
+              "type": "expense",
+              "is_paid": true,
+              "ignore_in_consolidated": false,
+              "recurrence_mode": "single",
+              "statement_occurrence_index": 1,
+              "linked_quota_id": "\(decodedRule.seriesId.uuidString)",
+              "linked_quota_units": 2,
+              "linked_quota_year_month_key": 202612,
+              "transaction_origin": "quotaAllocation",
+              "linked_entity_id": "\(decodedRule.seriesId.uuidString)",
+              "profile_id": "\(store.activeProfileId.uuidString)",
+              "created_at": "2026-12-10T15:30:45.123456+00:00"
+            },
+            {
+              "id": "\(UUID().uuidString)",
+              "account_id": "\(acc.id.uuidString)",
+              "category_id": "\(cat.id.uuidString)",
+              "name": "Galão 20L (1 un.)",
+              "details": "Baixa legada sem linked_quota_id",
+              "amount": 28.0,
+              "date": "2026-12-11T10:00:00.000000+00:00",
+              "type": "expense",
+              "is_paid": true,
+              "ignore_in_consolidated": false,
+              "recurrence_mode": "single",
+              "statement_occurrence_index": 1,
+              "linked_quota_id": null,
+              "linked_quota_units": 1,
+              "linked_quota_year_month_key": 202612,
+              "transaction_origin": "quotaAllocation",
+              "linked_entity_id": "\(decodedRule.seriesId.uuidString)",
+              "profile_id": "\(store.activeProfileId.uuidString)",
+              "created_at": "2026-12-11T10:00:00.000000+00:00"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let deltas = try BackendAPIClient.makeFlexibleDateDecoder().decode(SyncDeltasContainerDTO.self, from: txJsonWithFraction)
+        XCTAssertEqual(deltas.financialTransactions?.count, 2)
+        store.transactions.append(contentsOf: deltas.financialTransactions ?? [])
+
+        let envelopes = store.categoryQuotaEnvelopes(for: dec2026)
+        let env = try XCTUnwrap(envelopes.first(where: { $0.seriesId == decodedRule.seriesId }))
+        XCTAssertEqual(env.consumedUnits, 3)
+        XCTAssertEqual(env.realizedExpense, 84.0, accuracy: 0.01)
+        XCTAssertEqual(store.totalConsolidatedPatrimonyNow, 916.0, accuracy: 0.01)
+    }
 }

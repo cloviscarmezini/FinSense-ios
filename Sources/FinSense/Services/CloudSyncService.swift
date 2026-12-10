@@ -845,9 +845,6 @@ public final class CloudSyncService: ObservableObject {
         for cat in store.categories {
             recordLocalMutation(entityName: "categories", entityId: cat.id, operation: .upsert, entity: cat)
         }
-        for tx in store.transactions {
-            recordLocalMutation(entityName: "financial_transactions", entityId: tx.id, operation: .upsert, entity: tx)
-        }
         for inv in store.investments {
             recordLocalMutation(entityName: "investment_items", entityId: inv.id, operation: .upsert, entity: inv)
         }
@@ -865,6 +862,9 @@ public final class CloudSyncService: ObservableObject {
         }
         for quota in store.categoryQuotas {
             recordLocalMutation(entityName: "category_quota_rules", entityId: quota.id, operation: .upsert, entity: quota)
+        }
+        for tx in store.transactions {
+            recordLocalMutation(entityName: "financial_transactions", entityId: tx.id, operation: .upsert, entity: tx)
         }
     }
 }

@@ -131,8 +131,17 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
             ?? (try? c.decodeIfPresent(Double.self, forKey: AnyKey("estimated_unit_price"))) ?? 0.0)
         self.repeatForFutureMonths = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("repeatForFutureMonths")))
             ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("repeat_for_future_months"))) ?? true
-        self.monthlyOverrides = (try? c.decodeIfPresent([Int: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthlyOverrides")))
-            ?? (try? c.decodeIfPresent([Int: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthly_overrides")))
+        if let strMap = (try? c.decodeIfPresent([String: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthlyOverrides")))
+            ?? (try? c.decodeIfPresent([String: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthly_overrides"))) {
+            var converted: [Int: CategoryQuotaMonthlyOverride] = [:]
+            for (k, v) in strMap {
+                if let intKey = Int(k) { converted[intKey] = v }
+            }
+            self.monthlyOverrides = converted.isEmpty ? nil : converted
+        } else {
+            self.monthlyOverrides = (try? c.decodeIfPresent([Int: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthlyOverrides")))
+                ?? (try? c.decodeIfPresent([Int: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthly_overrides")))
+        }
         self.excludedYearMonthKeys = (try? c.decodeIfPresent(Set<Int>.self, forKey: AnyKey("excludedYearMonthKeys")))
             ?? (try? c.decodeIfPresent(Set<Int>.self, forKey: AnyKey("excluded_year_month_keys")))
 
@@ -161,7 +170,10 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
         try c.encode(plannedQuantity, forKey: .plannedQuantity)
         try c.encode(estimatedUnitPrice, forKey: .estimatedUnitPrice)
         try c.encode(repeatForFutureMonths, forKey: .repeatForFutureMonths)
-        try c.encodeIfPresent(monthlyOverrides, forKey: .monthlyOverrides)
+        if let overrides = monthlyOverrides {
+            let stringKeyed = Dictionary(uniqueKeysWithValues: overrides.map { (String($0.key), $0.value) })
+            try c.encode(stringKeyed, forKey: .monthlyOverrides)
+        }
         try c.encodeIfPresent(excludedYearMonthKeys, forKey: .excludedYearMonthKeys)
         try c.encode(quotaType.rawValue, forKey: .quotaType)
         try c.encodeIfPresent(linkedInvestmentId, forKey: .linkedInvestmentId)
