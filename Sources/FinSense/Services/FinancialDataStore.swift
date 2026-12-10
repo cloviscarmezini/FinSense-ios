@@ -4452,6 +4452,38 @@ public final class FinancialDataStore: ObservableObject {
         cloudSyncService?.recordLocalMutation(entityName: "category_quota_rules", entityId: quotaId, operation: .delete)
     }
 
+    private func normalizedQuotaComparisonText(_ text: String) -> String {
+        text
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "pt_BR"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func parseQuotaTitleAndUnits(from txName: String) -> (baseName: String, parsedUnits: Int?) {
+        var normalized = normalizedQuotaComparisonText(txName)
+        if normalized.hasPrefix("aporte:") {
+            normalized = String(normalized.dropFirst("aporte:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let regex = try? NSRegularExpression(pattern: "^(.*?)\\s*\\((\\d+)\\s*(?:un\\.?|x)\\)$"),
+              let match = regex.firstMatch(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)),
+              match.numberOfRanges == 3,
+              let nameRange = Range(match.range(at: 1), in: normalized),
+              let unitsRange = Range(match.range(at: 2), in: normalized) else {
+            return (normalized, nil)
+        }
+        let base = String(normalized[nameRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let units = Int(normalized[unitsRange])
+        return (base.isEmpty ? normalized : base, units)
+    }
+
+    private func isQuotaRedemptionCandidate(_ tx: FinancialTransaction) -> Bool {
+        if tx.linkedQuotaId != nil || tx.linkedQuotaUnits != nil || tx.linkedQuotaYearMonthKey != nil || tx.transactionOrigin == .quotaAllocation {
+            return true
+        }
+        let normalizedDetails = normalizedQuotaComparisonText(tx.details)
+        return normalizedDetails.hasPrefix("baixa de cota") ||
+            normalizedDetails.hasPrefix("aporte via planejamento de investimento")
+    }
+
     public func categoryQuotaEnvelopes(for monthReference: Date) -> [CategoryQuotaEnvelope] {
         let year = calendar.component(.year, from: monthReference)
         let month = calendar.component(.month, from: monthReference)
@@ -4459,8 +4491,18 @@ public final class FinancialDataStore: ObservableObject {
 
         // Group quotas by seriesId to guarantee exactly one active envelope per quota series
         let grouped = Dictionary(grouping: activeCategoryQuotas, by: { $0.seriesId })
-        var result: [CategoryQuotaEnvelope] = []
+        struct ResolvedQuotaDescriptor {
+            let rule: CategoryQuotaRule
+            let seriesRuleIds: Set<UUID>
+            let ruleName: String
+            let normalizedRuleName: String
+            let planned: Int
+            let unitPrice: Double
+            let isInherited: Bool
+            let isLocalOverride: Bool
+        }
 
+        var descriptors: [ResolvedQuotaDescriptor] = []
         for (_, seriesRules) in grouped {
             var activeRule: CategoryQuotaRule? = nil
             var isInherited = false
@@ -4495,32 +4537,88 @@ public final class FinancialDataStore: ObservableObject {
             guard planned > 0 && unitPrice > 0 else { continue }
             let ruleName = override?.name ?? rule.name
 
-            let seriesRuleIds = Set(seriesRules.map(\.id)).union([rule.seriesId])
-            let linkedTxs = transactionsForMonth(monthReference).filter { tx in
-                guard !tx.ignoreInConsolidated, !tx.isCreditCardInvoicePayment, tx.type == .expense else { return false }
-                if let effectiveQuotaId = tx.linkedQuotaId ?? (tx.transactionOrigin == .quotaAllocation ? tx.linkedEntityID : nil),
-                   seriesRuleIds.contains(effectiveQuotaId) {
-                    return true
+            descriptors.append(
+                ResolvedQuotaDescriptor(
+                    rule: rule,
+                    seriesRuleIds: Set(seriesRules.map(\.id)).union([rule.seriesId]),
+                    ruleName: ruleName,
+                    normalizedRuleName: normalizedQuotaComparisonText(ruleName),
+                    planned: planned,
+                    unitPrice: unitPrice,
+                    isInherited: isInherited,
+                    isLocalOverride: override != nil
+                )
+            )
+        }
+
+        let monthExpenses = transactionsForMonth(monthReference).filter {
+            !$0.ignoreInConsolidated && !$0.isCreditCardInvoicePayment && $0.type == .expense
+        }
+        var matchedTxsByIdx: [[FinancialTransaction]] = Array(repeating: [], count: descriptors.count)
+        var claimedTxIds: Set<UUID> = []
+
+        // Pass 1: Direct ID/series/investment match
+        for idx in descriptors.indices {
+            let desc = descriptors[idx]
+            for tx in monthExpenses where !claimedTxIds.contains(tx.id) {
+                let effectiveQuotaId: UUID? = {
+                    if let qid = tx.linkedQuotaId { return qid }
+                    if isQuotaRedemptionCandidate(tx) { return tx.linkedEntityID }
+                    return nil
+                }()
+                let matchedById = effectiveQuotaId.map { desc.seriesRuleIds.contains($0) } ?? false
+                let matchedByInv = desc.rule.quotaType == .investment &&
+                    desc.rule.linkedInvestmentId != nil &&
+                    tx.linkedInvestmentId == desc.rule.linkedInvestmentId &&
+                    tx.transactionOrigin == .investmentDeposit
+                if matchedById || matchedByInv {
+                    matchedTxsByIdx[idx].append(tx)
+                    claimedTxIds.insert(tx.id)
                 }
-                if rule.quotaType == .investment, let linkedInvId = rule.linkedInvestmentId {
-                    return tx.linkedInvestmentId == linkedInvId && tx.transactionOrigin == .investmentDeposit
-                }
-                return false
             }
-            let consumed = linkedTxs.reduce(0) { $0 + max(1, $1.linkedQuotaUnits ?? 1) }
+        }
+
+        // Pass 2: Fallback for synced Desktop redemptions whose linked_quota_id was stripped/mismatched
+        for tx in monthExpenses where !claimedTxIds.contains(tx.id) && isQuotaRedemptionCandidate(tx) {
+            let parsed = parseQuotaTitleAndUnits(from: tx.name)
+            guard !parsed.baseName.isEmpty else { continue }
+            let nameMatches = descriptors.indices.filter { descriptors[$0].normalizedRuleName == parsed.baseName }
+            let chosenIdx: Int? = {
+                if nameMatches.count == 1 {
+                    return nameMatches[0]
+                }
+                if nameMatches.count > 1 {
+                    return nameMatches.first(where: { descriptors[$0].rule.categoryId == tx.categoryId }) ?? nameMatches.first
+                }
+                return nil
+            }()
+            if let idx = chosenIdx {
+                matchedTxsByIdx[idx].append(tx)
+                claimedTxIds.insert(tx.id)
+            }
+        }
+
+        var result: [CategoryQuotaEnvelope] = []
+        for idx in descriptors.indices {
+            let desc = descriptors[idx]
+            let linkedTxs = matchedTxsByIdx[idx]
+            let consumed = linkedTxs.reduce(0) { acc, tx in
+                let units = tx.linkedQuotaUnits ?? parseQuotaTitleAndUnits(from: tx.name).parsedUnits ?? 1
+                return acc + max(1, units)
+            }
             let realized = linkedTxs.reduce(0.0) { $0 + $1.amount }
 
             let env = CategoryQuotaEnvelope(
-                rule: rule,
-                name: ruleName,
-                iconSymbol: rule.iconSymbol,
-                plannedQuantity: planned,
+                rule: desc.rule,
+                name: desc.ruleName,
+                iconSymbol: desc.rule.iconSymbol,
+                plannedQuantity: desc.planned,
                 consumedUnits: consumed,
-                estimatedUnitPrice: unitPrice,
+                estimatedUnitPrice: desc.unitPrice,
                 realizedExpense: realized,
-                repeatForFutureMonths: rule.repeatForFutureMonths,
-                isInheritedFromPreviousMonth: isInherited,
-                isLocalMonthOverride: override != nil
+                repeatForFutureMonths: desc.rule.repeatForFutureMonths,
+                isInheritedFromPreviousMonth: desc.isInherited,
+                isLocalMonthOverride: desc.isLocalOverride
             )
             result.append(env)
         }

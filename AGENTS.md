@@ -106,7 +106,7 @@ FinSense-ios (Mobile App)
   - `.onlyThisMonth`: Modifica apenas o mês corrente.
   - `.fromThisMonthOnward`: Encerra a cota daquele mês em diante, preservando o passado.
   - `.allOccurrences`: Remove definitivamente todas as instâncias.
-- **Paridade & Sincronização de Cotas:** `CategoryQuotaRule.monthlyOverrides` e `CategoryProvision.monthlyOverrides` codificam em objeto JSON string-keyed (`{"202612": ...}`) com decodificação retrocompatível para arrays legados em disco; `categoryQuotaEnvelopes(for:)` contabiliza baixas por `seriesRuleIds` com fallback para `linkedEntityID` quando `transactionOrigin == .quotaAllocation`, e `SyncDeltasContainerDTO` usa `BackendAPIClient.makeFlexibleDateDecoder()` para timestamps fracionários do PostgreSQL.
+- **Paridade & Sincronização de Cotas:** `CategoryQuotaRule.monthlyOverrides` e `CategoryProvision.monthlyOverrides` codificam em objeto JSON string-keyed (`{"202612": ...}`) com decodificação retrocompatível para arrays legados em disco; `categoryQuotaEnvelopes(for:)` realiza matching em 2 passadas (`seriesRuleIds`/`linkedEntityID` e fallback seguro por metadados de baixa + título normalizado caso `linked_quota_id` venha nulo ou divergente do servidor, inferindo unidades de `"(N un.)"` / `"(Nx)"` se `linkedQuotaUnits` faltar), e `SyncDeltasContainerDTO` usa `BackendAPIClient.makeFlexibleDateDecoder()` para timestamps fracionários do PostgreSQL.
 
 ### 2.5. Sincronização Cloud Two-Way e Status Leve
 - Persistência offline-first com fila local de mutações (em carga completa via `queueEntireDatabaseForUpload`, `financial_transactions` é enfileirado por último após regras/cotas/contratos/investimentos).

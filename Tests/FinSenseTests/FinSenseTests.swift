@@ -1264,10 +1264,47 @@ final class FinSenseTests: XCTestCase {
         XCTAssertEqual(deltas.financialTransactions?.count, 2)
         store.transactions.append(contentsOf: deltas.financialTransactions ?? [])
 
+        // Simula baixa antiga/órfã vinda do Desktop cujo linked_quota_id e linked_entity_id vieram nulos ou com UUID divergente do servidor,
+        // preservando apenas título + metadados de baixa ("Baixa de cota específica...")
+        let orphanSyncedTx = FinancialTransaction(
+            name: "Galão 20L (2 un.)",
+            details: "Baixa de cota específica: 2 un. × R$ 28,00",
+            amount: 56.0,
+            date: dec2026,
+            type: .expense,
+            isPaid: true,
+            categoryId: cat.id,
+            accountId: acc.id,
+            linkedQuotaId: nil,
+            linkedQuotaUnits: nil,
+            linkedQuotaYearMonthKey: 202612,
+            transactionOrigin: .standard,
+            linkedEntityID: nil,
+            profileId: store.activeProfileId
+        )
+        // Despesa comum com mesmo nome mas SEM metadados de cota não deve ser contabilizada no card
+        let regularExpenseSameName = FinancialTransaction(
+            name: "Galão 20L",
+            details: "Compra avulsa",
+            amount: 28.0,
+            date: dec2026,
+            type: .expense,
+            isPaid: true,
+            categoryId: cat.id,
+            accountId: acc.id,
+            linkedQuotaId: nil,
+            linkedQuotaUnits: nil,
+            linkedQuotaYearMonthKey: nil,
+            transactionOrigin: .standard,
+            linkedEntityID: nil,
+            profileId: store.activeProfileId
+        )
+        store.transactions.append(contentsOf: [orphanSyncedTx, regularExpenseSameName])
+
         let envelopes = store.categoryQuotaEnvelopes(for: dec2026)
         let env = try XCTUnwrap(envelopes.first(where: { $0.seriesId == decodedRule.seriesId }))
-        XCTAssertEqual(env.consumedUnits, 3)
-        XCTAssertEqual(env.realizedExpense, 84.0, accuracy: 0.01)
-        XCTAssertEqual(store.totalConsolidatedPatrimonyNow, 916.0, accuracy: 0.01)
+        XCTAssertEqual(env.consumedUnits, 5)
+        XCTAssertEqual(env.realizedExpense, 140.0, accuracy: 0.01)
+        XCTAssertEqual(store.totalConsolidatedPatrimonyNow, 832.0, accuracy: 0.01)
     }
 }
