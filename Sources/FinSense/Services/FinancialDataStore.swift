@@ -1472,6 +1472,151 @@ public final class FinancialDataStore: ObservableObject {
         cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactionId, operation: .delete)
     }
 
+    // MARK: - Operações em Parcelas de Cartão de Crédito (Excluir da Fatura em Diante & Adiantar)
+
+    public func resolvedCreditCardInvoiceKey(for tx: FinancialTransaction) -> Int? {
+        if let ym = tx.creditCardInvoiceYearMonthKey {
+            return ym
+        }
+        if let cardId = tx.creditCardId, let card = creditCard(for: cardId) {
+            return CreditCardEngine.allocateInvoice(forPurchaseDate: tx.date, card: card, calendar: calendar).yearMonthKey
+        }
+        return nil
+    }
+
+    public func futureCreditCardInstallments(
+        for tx: FinancialTransaction,
+        afterInvoiceKey selectedYearMonthKey: Int
+    ) -> [FinancialTransaction] {
+        guard let groupId = tx.seriesGroupId, let cardId = tx.creditCardId else { return [] }
+        return transactions
+            .filter { item in
+                item.seriesGroupId == groupId &&
+                item.creditCardId == cardId &&
+                !item.isCreditCardInvoicePayment &&
+                (resolvedCreditCardInvoiceKey(for: item) ?? 0) > selectedYearMonthKey
+            }
+            .sorted { a, b in
+                let keyA = resolvedCreditCardInvoiceKey(for: a) ?? 0
+                let keyB = resolvedCreditCardInvoiceKey(for: b) ?? 0
+                if keyA != keyB { return keyA < keyB }
+                let idxA = a.installmentIndex ?? 0
+                let idxB = b.installmentIndex ?? 0
+                if idxA != idxB { return idxA < idxB }
+                return a.date < b.date
+            }
+    }
+
+    public func deleteCreditCardInstallmentsFromInvoice(
+        _ tx: FinancialTransaction,
+        fromYearMonthKey selectedYearMonthKey: Int
+    ) {
+        guard let groupId = tx.seriesGroupId, let cardId = tx.creditCardId else {
+            deleteTransaction(tx.id)
+            return
+        }
+
+        let toDelete = transactions.filter { item in
+            guard item.seriesGroupId == groupId,
+                  item.creditCardId == cardId,
+                  !item.isCreditCardInvoicePayment else { return false }
+            let itemKey = resolvedCreditCardInvoiceKey(for: item) ?? 0
+            return itemKey >= selectedYearMonthKey
+        }
+        guard !toDelete.isEmpty else { return }
+        deleteTransactionsBatch(toDelete, cardId: cardId)
+    }
+
+    public func deleteCreditCardInstallmentSeries(_ tx: FinancialTransaction) {
+        guard let groupId = tx.seriesGroupId, let cardId = tx.creditCardId else {
+            deleteTransaction(tx.id)
+            return
+        }
+
+        let toDelete = transactions.filter { item in
+            item.seriesGroupId == groupId &&
+            item.creditCardId == cardId &&
+            !item.isCreditCardInvoicePayment
+        }
+        guard !toDelete.isEmpty else { return }
+        deleteTransactionsBatch(toDelete, cardId: cardId)
+    }
+
+    private func deleteTransactionsBatch(_ items: [FinancialTransaction], cardId: UUID) {
+        let removeSet = Set(items.map(\.id))
+        var touchedKeys: Set<Int> = []
+        for item in items {
+            if let ym = resolvedCreditCardInvoiceKey(for: item) {
+                touchedKeys.insert(ym)
+            }
+            revertLinkedEntities(for: item)
+        }
+        transactions.removeAll { removeSet.contains($0.id) }
+        for ymKey in touchedKeys.sorted() {
+            syncCreditCardInvoice(cardId: cardId, yearMonthKey: ymKey, saveAfter: false)
+        }
+        sortTransactions()
+        invalidateDerivedCaches()
+        saveToDisk()
+        for delId in removeSet {
+            cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: delId, operation: .delete)
+        }
+    }
+
+    public func advanceCreditCardInstallments(
+        for tx: FinancialTransaction,
+        toInvoiceKey targetYearMonthKey: Int,
+        count: Int
+    ) {
+        guard count > 0, let cardId = tx.creditCardId else { return }
+        let future = futureCreditCardInstallments(for: tx, afterInvoiceKey: targetYearMonthKey)
+        guard !future.isEmpty else { return }
+
+        let advanceCount = min(count, future.count)
+        let targetComps = CreditCardEngine.yearMonthComponents(fromKey: targetYearMonthKey)
+        var touchedKeys: Set<Int> = [targetYearMonthKey]
+        var updatedIds: [UUID] = []
+
+        for (idx, item) in future.enumerated() {
+            let newYM: (year: Int, month: Int, yearMonthKey: Int)
+            if idx < advanceCount {
+                newYM = (year: targetComps.year, month: targetComps.month, yearMonthKey: targetYearMonthKey)
+            } else {
+                let offset = (idx - advanceCount) + 1
+                newYM = CreditCardEngine.addMonths(offset, toYear: targetComps.year, month: targetComps.month)
+            }
+
+            let oldKey = resolvedCreditCardInvoiceKey(for: item) ?? targetYearMonthKey
+            let oldComps = CreditCardEngine.yearMonthComponents(fromKey: oldKey)
+            let deltaMonths = (newYM.year - oldComps.year) * 12 + (newYM.month - oldComps.month)
+
+            if let tIdx = transactions.firstIndex(where: { $0.id == item.id }) {
+                transactions[tIdx].creditCardInvoiceYearMonthKey = newYM.yearMonthKey
+                if deltaMonths != 0 {
+                    transactions[tIdx].date = calendar.date(byAdding: .month, value: deltaMonths, to: transactions[tIdx].date) ?? transactions[tIdx].date
+                }
+                touchedKeys.insert(oldKey)
+                touchedKeys.insert(newYM.yearMonthKey)
+                updatedIds.append(item.id)
+            }
+        }
+
+        guard !updatedIds.isEmpty else { return }
+
+        for ymKey in touchedKeys.sorted() {
+            syncCreditCardInvoice(cardId: cardId, yearMonthKey: ymKey, saveAfter: false)
+        }
+        sortTransactions()
+        invalidateDerivedCaches()
+        saveToDisk()
+
+        for uId in updatedIds {
+            if let updatedTx = transactions.first(where: { $0.id == uId }) {
+                cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: uId, operation: .upsert, entity: updatedTx)
+            }
+        }
+    }
+
     // MARK: - Reversão de Vínculos Relacionais (Rollback ao Deletar Transação Casada)
 
     private func revertLinkedEntities(for tx: FinancialTransaction) {
