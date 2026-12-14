@@ -380,8 +380,8 @@ public final class CloudSyncService: ObservableObject {
         let key = fingerprintKey(entityName, entityId)
 
         if operation == .delete {
-            if lastSyncedFingerprints[key] == nil,
-               outboxQueue.contains(where: { $0.entityName == entityName && $0.entityId == entityId }) {
+            if let existing = outboxQueue.first(where: { $0.entityName == entityName && $0.entityId == entityId }),
+               existing.isLocalOnlyCreation == true {
                 outboxQueue.removeAll { $0.entityName == entityName && $0.entityId == entityId }
                 saveOutboxQueue()
                 pendingMutationsCount = outboxQueue.count
@@ -409,12 +409,16 @@ public final class CloudSyncService: ObservableObject {
             return
         }
 
+        let existingLocalOnly = outboxQueue.first(where: { $0.entityName == entityName && $0.entityId == entityId })?.isLocalOnlyCreation ?? false
+        let isLocalOnly = operation != .delete && (operation == .insert || existingLocalOnly)
+
         let mutation = LocalSyncMutation(
             entityName: entityName,
             entityId: entityId,
             operation: operation,
             updatedAt: Date(),
-            payloadJSON: payloadJSON
+            payloadJSON: payloadJSON,
+            isLocalOnlyCreation: isLocalOnly ? true : nil
         )
 
         enqueueMutation(mutation)
@@ -522,6 +526,7 @@ public final class CloudSyncService: ObservableObject {
                 if let changes = response.serverChanges, !changes.isEmpty {
                     applyServerChanges(changes, into: store)
                 }
+                reconcileCanceledRecurringSeries(in: store)
 
                 let serverIsEmpty = response.latestRevision == 0 && (response.serverChanges?.isEmpty ?? true) && (response.deltas?.isEmpty ?? true)
                 let hasLocalData = !store.transactions.isEmpty || !store.accounts.isEmpty || !store.categories.isEmpty || !store.contracts.isEmpty || !store.investments.isEmpty || !store.debts.isEmpty || !store.provisions.isEmpty || !store.categoryQuotas.isEmpty
@@ -742,6 +747,33 @@ public final class CloudSyncService: ObservableObject {
         _ = store.migrateLegacyDataToMainProfileIfNeeded()
         store.saveToDisk()
         store.objectWillChange.send()
+    }
+
+    private func reconcileCanceledRecurringSeries(in store: FinancialDataStore) {
+        let canceledByGroup = Dictionary(grouping: store.transactions.filter { $0.seriesGroupId != nil && $0.isCanceledRecurringSeries == true }) { $0.seriesGroupId! }
+        guard !canceledByGroup.isEmpty else { return }
+
+        var maxCanceledDateByGroup: [UUID: Date] = [:]
+        for (groupId, items) in canceledByGroup {
+            if let maxD = items.map(\.date).max() {
+                maxCanceledDateByGroup[groupId] = maxD
+            }
+        }
+
+        let prevCount = store.transactions.count
+        store.transactions.removeAll { tx in
+            guard let groupId = tx.seriesGroupId,
+                  let maxDate = maxCanceledDateByGroup[groupId] else { return false }
+            return !tx.isPaid && tx.isCanceledRecurringSeries != true && tx.date > maxDate
+        }
+        for idx in store.transactions.indices {
+            if let groupId = store.transactions[idx].seriesGroupId, maxCanceledDateByGroup[groupId] != nil {
+                store.transactions[idx].isCanceledRecurringSeries = true
+            }
+        }
+        if store.transactions.count != prevCount {
+            store.saveToDisk()
+        }
     }
 
     private func applyDeltasToStore(
