@@ -1330,7 +1330,14 @@ final class FinSenseTests: XCTestCase {
         let jun30 = cal.date(from: DateComponents(year: 2026, month: 6, day: 30))!
         let dec31 = cal.date(from: DateComponents(year: 2026, month: 12, day: 31))!
 
-        // 1. Série parcelada em conta (4x)
+        // 1. Validar nomenclatura padronizada + série parcelada em conta (4x)
+        XCTAssertEqual(SeriesEditScope.allInSeries.title, "Editar todas")
+        XCTAssertEqual(SeriesEditScope.onlyThis.title, "Editar somente esta")
+        XCTAssertEqual(SeriesEditScope.thisAndFuture.title, "Editar desta em diante")
+        XCTAssertEqual(SeriesDeleteScope.allInSeries.title, "Remover todas")
+        XCTAssertEqual(SeriesDeleteScope.onlyThis.title, "Remover somente esta")
+        XCTAssertEqual(SeriesDeleteScope.thisAndPending.title, "Remover desta em diante")
+
         let bankSeriesId = UUID()
         var bankTxs: [FinancialTransaction] = []
         for i in 1...4 {
@@ -1340,7 +1347,7 @@ final class FinSenseTests: XCTestCase {
                 amount: 100.0,
                 date: d,
                 type: .expense,
-                isPaid: i == 1,
+                isPaid: i == 4,
                 categoryId: cat,
                 accountId: acc.id,
                 recurrenceMode: .installment,
@@ -1388,13 +1395,20 @@ final class FinSenseTests: XCTestCase {
             XCTAssertEqual(item.amount, 200.0, accuracy: 0.01)
         }
 
-        // 2. Recorrente: apagar .thisAndPending a partir da 2ª ocorrência mantém 1ª paga e cancela geração futura
+        // Remover desta em diante em parcela 3 mantém pendentes anteriores (1 e 2) e remove 3 e 4 (mesmo paga)
+        store.deleteTransaction(bankTxs[2].id, scope: .thisAndPending)
+        let afterFromThird = store.transactions
+            .filter { $0.seriesGroupId == bankSeriesId }
+            .sorted { ($0.installmentIndex ?? 0) < ($1.installmentIndex ?? 0) }
+        XCTAssertEqual(afterFromThird.map { $0.installmentIndex ?? 0 }, [1, 2])
+
+        // 2. Recorrente: apagar .thisAndPending a partir da 2ª ocorrência mantém 1ª (mesmo se pendente) e cancela geração futura
         let recFirst = store.createTransaction(
             name: "Academia",
             amount: 99.0,
             date: jan10,
             type: .expense,
-            isPaid: true,
+            isPaid: false,
             categoryId: cat,
             accountId: acc.id,
             recurrenceMode: .recurring

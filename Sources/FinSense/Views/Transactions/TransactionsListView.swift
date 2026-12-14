@@ -398,7 +398,7 @@ public struct TransactionsListView: View {
                         store.deleteTransaction(tx.id, scope: .onlyThis)
                         transactionPendingDeletion = nil
                     }
-                    Button("Remover esta e as pendentes", role: .destructive) {
+                    Button("Remover desta em diante", role: .destructive) {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         selectedTransactionIds.remove(tx.id)
                         store.deleteTransaction(tx.id, scope: .thisAndPending)

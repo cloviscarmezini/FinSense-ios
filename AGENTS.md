@@ -131,9 +131,9 @@ FinSense-ios (Mobile App)
 - Permite ocultar o ativo do saldo consolidado atual mantendo-o nas projeções futuras (ex.: "Saldo Previsto Fim do Mês").
 
 ### 2.9. Edição e Remoção em Escopo para Séries (Parceladas, Repetidas e Recorrentes)
-- `SeriesEditScope` (`.onlyThis`, `.thisAndFuture`, `.allInSeries`) e `SeriesDeleteScope` (`.allInSeries`, `.onlyThis`, `.thisAndPending`) permitem editar ou remover séries inteiras, da transação selecionada em diante ou apenas a ocorrência escolhida em `FinancialDataStore.updateTransaction(..., scope:)` e `deleteTransaction(..., scope:)`, com seleção interativa em `TransactionDetailSheet` e `TransactionsListView`.
+- `SeriesEditScope` (`"Editar todas"`, `"Editar somente esta"`, `"Editar desta em diante"`) e `SeriesDeleteScope` (`"Remover todas"`, `"Remover somente esta"`, `"Remover desta em diante"`) permitem editar ou remover séries em `FinancialDataStore.updateTransaction(..., scope:)` e `deleteTransaction(..., scope:)`, com seleção interativa padronizada em `TransactionDetailSheet`, `TransactionsListView` e `CreditCardsView`.
 - Na edição em lote, sufixos de parcela `(i/N)` são preservados automaticamente por ocorrência, mudanças de dia ajustam datas respeitando os limites do mês destino, faturas de cartão afetadas são ressincronizadas, e transações espelhadas de perfis recebem push atômico.
-- Na remoção `.thisAndPending` de séries recorrentes (`.recurring`), os lançamentos restantes da série recebem `isCanceledRecurringSeries = true` para encerrar a materialização futura.
+- Na remoção `.thisAndPending` (`"Remover desta em diante"`), são removidas estritamente as ocorrências da selecionada em diante (mesmo que futuras estejam pagas e sem tocar em pendentes de meses anteriores); em séries recorrentes (`.recurring`), os lançamentos restantes da série recebem `isCanceledRecurringSeries = true` para encerrar a materialização futura.
 
 ---
 

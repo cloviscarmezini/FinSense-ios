@@ -123,17 +123,22 @@ public struct CreditCardsManagerView: View {
             ),
             presenting: transactionPendingDelete
         ) { tx in
-            Button("Excluir Somente Esta Parcela", role: .destructive) {
-                store.deleteTransaction(tx.id)
-                transactionPendingDelete = nil
-            }
             if tx.seriesGroupId != nil {
-                Button("Excluir Desta Fatura em Diante", role: .destructive) {
+                Button("Remover todas", role: .destructive) {
+                    store.deleteCreditCardInstallmentSeries(tx)
+                    transactionPendingDelete = nil
+                }
+                Button("Remover somente esta", role: .destructive) {
+                    store.deleteTransaction(tx.id)
+                    transactionPendingDelete = nil
+                }
+                Button("Remover desta em diante", role: .destructive) {
                     store.deleteCreditCardInstallmentsFromInvoice(tx, fromYearMonthKey: selectedMonthKey)
                     transactionPendingDelete = nil
                 }
-                Button("Excluir Todas as Parcelas", role: .destructive) {
-                    store.deleteCreditCardInstallmentSeries(tx)
+            } else {
+                Button("Remover somente esta", role: .destructive) {
+                    store.deleteTransaction(tx.id)
                     transactionPendingDelete = nil
                 }
             }

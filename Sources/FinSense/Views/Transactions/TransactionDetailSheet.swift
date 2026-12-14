@@ -302,7 +302,7 @@ public struct TransactionDetailSheet: View {
                         store.deleteTransaction(editing.id, scope: .onlyThis)
                         dismiss()
                     }
-                    Button("Remover esta e as pendentes", role: .destructive) {
+                    Button("Remover desta em diante", role: .destructive) {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         store.deleteTransaction(editing.id, scope: .thisAndPending)
                         dismiss()
@@ -333,19 +333,19 @@ public struct TransactionDetailSheet: View {
                 ),
                 presenting: pendingSeriesUpdateTransaction
             ) { updatedTx in
-                Button("Alterar em todas as parcelas / ocorrências") {
+                Button("Editar todas") {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     store.updateTransaction(updatedTx, scope: .allInSeries)
                     pendingSeriesUpdateTransaction = nil
                     dismiss()
                 }
-                Button("Somente nesta transação") {
+                Button("Editar somente esta") {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     store.updateTransaction(updatedTx, scope: .onlyThis)
                     pendingSeriesUpdateTransaction = nil
                     dismiss()
                 }
-                Button("Da transação atual e todas no futuro") {
+                Button("Editar desta em diante") {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     store.updateTransaction(updatedTx, scope: .thisAndFuture)
                     pendingSeriesUpdateTransaction = nil
