@@ -22,6 +22,7 @@ public struct TransactionDetailSheet: View {
     @State private var recurrenceMode: TransactionRecurrenceMode = .single
     @State private var installmentTotal: Int = 12
     @State private var showDeleteConfirmation: Bool = false
+    @State private var pendingSeriesUpdateTransaction: FinancialTransaction? = nil
     @State private var isProfileTransfer: Bool = false
     @State private var selectedTargetProfileId: UUID? = nil
     @State private var isReturnToGlobal: Bool = false
@@ -229,6 +230,9 @@ public struct TransactionDetailSheet: View {
                         if type == .expense {
                             Text("Parcelado").tag(TransactionRecurrenceMode.installment)
                         }
+                        if recurrenceMode == .repeated || editingTransaction?.recurrenceMode == .repeated {
+                            Text("Repetido").tag(TransactionRecurrenceMode.repeated)
+                        }
                         Text("Recorrente Mensal").tag(TransactionRecurrenceMode.recurring)
                     }
 
@@ -281,17 +285,77 @@ public struct TransactionDetailSheet: View {
             }
             .navigationTitle(editingTransaction != nil ? "Editar Lançamento" : "Nova Transação")
             .navigationBarTitleDisplayMode(.inline)
-            .alert("Excluir Transação?", isPresented: $showDeleteConfirmation) {
-                Button("Excluir", role: .destructive) {
-                    if let editing = editingTransaction {
+            .alert(
+                editingTransaction?.isPartOfSeries == true
+                    ? "Como deseja remover este lançamento?"
+                    : "Excluir Transação?",
+                isPresented: $showDeleteConfirmation
+            ) {
+                if let editing = editingTransaction, editing.isPartOfSeries {
+                    Button("Remover todas", role: .destructive) {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        store.deleteTransaction(editing.id)
+                        store.deleteTransaction(editing.id, scope: .allInSeries)
+                        dismiss()
                     }
+                    Button("Remover somente esta", role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        store.deleteTransaction(editing.id, scope: .onlyThis)
+                        dismiss()
+                    }
+                    Button("Remover esta e as pendentes", role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        store.deleteTransaction(editing.id, scope: .thisAndPending)
+                        dismiss()
+                    }
+                    Button("Cancelar", role: .cancel) {}
+                } else {
+                    Button("Excluir", role: .destructive) {
+                        if let editing = editingTransaction {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            store.deleteTransaction(editing.id, scope: .onlyThis)
+                        }
+                        dismiss()
+                    }
+                    Button("Cancelar", role: .cancel) {}
+                }
+            } message: {
+                if let editing = editingTransaction, editing.isPartOfSeries {
+                    Text("O lançamento \"\(name)\" faz parte de uma série (\(editing.recurrenceMode.title.lowercased())). Escolha como deseja excluir:")
+                } else {
+                    Text("Deseja realmente excluir \"\(name)\"? Esta ação não pode ser desfeita.")
+                }
+            }
+            .alert(
+                "Como deseja aplicar a alteração?",
+                isPresented: Binding(
+                    get: { pendingSeriesUpdateTransaction != nil },
+                    set: { if !$0 { pendingSeriesUpdateTransaction = nil } }
+                ),
+                presenting: pendingSeriesUpdateTransaction
+            ) { updatedTx in
+                Button("Alterar em todas as parcelas / ocorrências") {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    store.updateTransaction(updatedTx, scope: .allInSeries)
+                    pendingSeriesUpdateTransaction = nil
                     dismiss()
                 }
-                Button("Cancelar", role: .cancel) {}
-            } message: {
-                Text("Deseja realmente excluir \"\(name)\"? Esta ação não pode ser desfeita.")
+                Button("Somente nesta transação") {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    store.updateTransaction(updatedTx, scope: .onlyThis)
+                    pendingSeriesUpdateTransaction = nil
+                    dismiss()
+                }
+                Button("Da transação atual e todas no futuro") {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    store.updateTransaction(updatedTx, scope: .thisAndFuture)
+                    pendingSeriesUpdateTransaction = nil
+                    dismiss()
+                }
+                Button("Cancelar", role: .cancel) {
+                    pendingSeriesUpdateTransaction = nil
+                }
+            } message: { updatedTx in
+                Text("Este lançamento faz parte de uma série (\(updatedTx.recurrenceMode.title.lowercased())). Escolha onde aplicar o novo valor de \(AppFormatters.currency(updatedTx.amount)) e as demais alterações:")
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -381,7 +445,14 @@ public struct TransactionDetailSheet: View {
                     editing.confirmedRealInterestCorrectionAmount = nil
                 }
             }
-            store.updateTransaction(editing)
+            if editing.needsReview == true {
+                editing.needsReview = false
+            }
+            if editing.isPartOfSeries {
+                pendingSeriesUpdateTransaction = editing
+                return
+            }
+            store.updateTransaction(editing, scope: .onlyThis)
         } else if let cardId = effectiveCardId {
             if recurrenceMode == .installment && type == .expense && installmentTotal > 1 {
                 _ = store.createCreditCardInstallments(

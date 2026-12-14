@@ -96,6 +96,38 @@ public enum RecurrenceFrequency: String, Codable, CaseIterable, Identifiable, Ha
     }
 }
 
+public enum SeriesEditScope: String, CaseIterable, Identifiable, Hashable {
+    case onlyThis
+    case thisAndFuture
+    case allInSeries
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .allInSeries: return "Alterar em todas as parcelas / ocorrências"
+        case .onlyThis: return "Somente nesta transação"
+        case .thisAndFuture: return "Da transação atual e todas no futuro"
+        }
+    }
+}
+
+public enum SeriesDeleteScope: String, CaseIterable, Identifiable, Hashable {
+    case allInSeries
+    case onlyThis
+    case thisAndPending
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .allInSeries: return "Remover todas"
+        case .onlyThis: return "Remover somente esta"
+        case .thisAndPending: return "Remover esta e as pendentes"
+        }
+    }
+}
+
 /// Identifica a origem relacional e de domínio de uma transação financeira para permitir rollback e reversão de estado.
 public enum TransactionOrigin: String, Codable, CaseIterable, Identifiable, Hashable {
     case standard

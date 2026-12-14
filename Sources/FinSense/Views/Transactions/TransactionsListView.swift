@@ -376,24 +376,54 @@ public struct TransactionsListView: View {
                 Text(bulkPaymentAlertMessage)
             }
             .alert(
-                "Excluir Transação?",
+                transactionPendingDeletion?.isPartOfSeries == true
+                    ? "Como deseja remover este lançamento?"
+                    : "Excluir Transação?",
                 isPresented: Binding(
                     get: { transactionPendingDeletion != nil },
                     set: { if !$0 { transactionPendingDeletion = nil } }
                 ),
                 presenting: transactionPendingDeletion
             ) { tx in
-                Button("Excluir", role: .destructive) {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    selectedTransactionIds.remove(tx.id)
-                    store.deleteTransaction(tx.id)
-                    transactionPendingDeletion = nil
-                }
-                Button("Cancelar", role: .cancel) {
-                    transactionPendingDeletion = nil
+                if tx.isPartOfSeries {
+                    Button("Remover todas", role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        selectedTransactionIds.remove(tx.id)
+                        store.deleteTransaction(tx.id, scope: .allInSeries)
+                        transactionPendingDeletion = nil
+                    }
+                    Button("Remover somente esta", role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        selectedTransactionIds.remove(tx.id)
+                        store.deleteTransaction(tx.id, scope: .onlyThis)
+                        transactionPendingDeletion = nil
+                    }
+                    Button("Remover esta e as pendentes", role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        selectedTransactionIds.remove(tx.id)
+                        store.deleteTransaction(tx.id, scope: .thisAndPending)
+                        transactionPendingDeletion = nil
+                    }
+                    Button("Cancelar", role: .cancel) {
+                        transactionPendingDeletion = nil
+                    }
+                } else {
+                    Button("Excluir", role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        selectedTransactionIds.remove(tx.id)
+                        store.deleteTransaction(tx.id, scope: .onlyThis)
+                        transactionPendingDeletion = nil
+                    }
+                    Button("Cancelar", role: .cancel) {
+                        transactionPendingDeletion = nil
+                    }
                 }
             } message: { tx in
-                Text("\"\(tx.name)\" • \(AppFormatters.currency(store.effectiveTransactionAmount(for: tx))) • \(AppFormatters.shortDate(tx.date))\n\nDeseja realmente excluir esta transação?")
+                if tx.isPartOfSeries {
+                    Text("O lançamento \"\(tx.name)\" (\(AppFormatters.currency(store.effectiveTransactionAmount(for: tx)))) faz parte de uma série (\(tx.recurrenceMode.title.lowercased())). Escolha como deseja excluir:")
+                } else {
+                    Text("\"\(tx.name)\" • \(AppFormatters.currency(store.effectiveTransactionAmount(for: tx))) • \(AppFormatters.shortDate(tx.date))\n\nDeseja realmente excluir esta transação?")
+                }
             }
         }
     }

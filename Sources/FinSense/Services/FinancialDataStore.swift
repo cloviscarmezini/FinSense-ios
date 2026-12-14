@@ -1106,6 +1106,7 @@ public final class FinancialDataStore: ObservableObject {
         categoryId: UUID,
         accountId: UUID,
         recurrenceMode: TransactionRecurrenceMode = .single,
+        recurrenceFrequency: RecurrenceFrequency? = nil,
         ignoreInConsolidated: Bool = false,
         installmentIndex: Int? = nil,
         installmentTotal: Int? = nil,
@@ -1159,6 +1160,9 @@ public final class FinancialDataStore: ObservableObject {
             ?? accounts.first(where: { $0.id == effectiveAccountId })?.profileId
             ?? activeProfileId
 
+        let effectiveSeriesGroupId = (recurrenceMode == .recurring) ? (seriesGroupId ?? UUID()) : seriesGroupId
+        let effectiveRecurrenceFrequency = (recurrenceMode == .recurring) ? (recurrenceFrequency ?? .monthly) : recurrenceFrequency
+
         let tx = FinancialTransaction(
             name: name,
             details: details,
@@ -1170,7 +1174,8 @@ public final class FinancialDataStore: ObservableObject {
             accountId: effectiveAccountId,
             ignoreInConsolidated: ignoreInConsolidated,
             recurrenceMode: recurrenceMode,
-            seriesGroupId: seriesGroupId,
+            recurrenceFrequency: effectiveRecurrenceFrequency,
+            seriesGroupId: effectiveSeriesGroupId,
             installmentIndex: installmentIndex,
             installmentTotal: installmentTotal,
             linkedContractId: linkedContractId,
@@ -1194,6 +1199,9 @@ public final class FinancialDataStore: ObservableObject {
             linkedProfileTransactionId: linkedProfileTransactionId
         )
         transactions.append(tx)
+        if recurrenceMode == .recurring {
+            ensureRecurringTransactionsMaterialized(upTo: endOfYear(for: max(date, selectedMonth)))
+        }
         if let cid = effectiveCreditCardId, let ymKey = allocatedCardYM {
             syncCreditCardInvoice(cardId: cid, yearMonthKey: ymKey, saveAfter: false)
         }
@@ -1209,60 +1217,217 @@ public final class FinancialDataStore: ObservableObject {
         return calendar.startOfDay(for: date) > calendar.startOfDay(for: now)
     }
 
-    public func updateTransaction(_ tx: FinancialTransaction, referenceNow: Date? = nil) {
+    public func updateTransaction(
+        _ tx: FinancialTransaction,
+        scope: SeriesEditScope = .onlyThis,
+        referenceNow: Date? = nil,
+        preserveExplicitCreditCardInvoice: Bool = false
+    ) {
         let now = referenceNow ?? effectiveCurrentDate
+        guard let targetIdx = transactions.firstIndex(where: { $0.id == tx.id }) else { return }
+        let originalBeforeEdit = transactions[targetIdx]
+        let didUserChangeDate = !calendar.isDate(tx.date, inSameDayAs: originalBeforeEdit.date)
+
         var validated = tx
+        validated.amount = abs(tx.amount)
+
+        var affectedCardInvoices: Set<String> = []
+        func markAffectedInvoice(cardId: UUID?, ymKey: Int?) {
+            if let cId = cardId, let ym = ymKey {
+                affectedCardInvoices.insert("\(cId.uuidString)|\(ym)")
+            }
+        }
+        if !originalBeforeEdit.isCreditCardInvoicePayment {
+            markAffectedInvoice(cardId: originalBeforeEdit.creditCardId, ymKey: originalBeforeEdit.creditCardInvoiceYearMonthKey)
+        }
+
         let isCardExp = (validated.creditCardId != nil && validated.transactionOrigin != .creditCardInvoicePayment)
         if isCardExp, let cid = validated.creditCardId {
             validated.accountId = cid
             validated.isPaid = false
             if let card = creditCard(for: cid) {
-                validated.creditCardInvoiceYearMonthKey = CreditCardEngine.allocateInvoice(
-                    forPurchaseDate: validated.date,
-                    card: card,
-                    calendar: calendar
-                ).yearMonthKey
+                if (!preserveExplicitCreditCardInvoice && (didUserChangeDate || validated.creditCardId != originalBeforeEdit.creditCardId))
+                    || validated.creditCardInvoiceYearMonthKey == nil {
+                    validated.creditCardInvoiceYearMonthKey = CreditCardEngine.allocateInvoice(
+                        forPurchaseDate: validated.date,
+                        card: card,
+                        calendar: calendar
+                    ).yearMonthKey
+                    validated.creditCardInvoiceId = nil
+                } else if validated.creditCardInvoiceYearMonthKey != originalBeforeEdit.creditCardInvoiceYearMonthKey {
+                    validated.creditCardInvoiceId = nil
+                }
             }
         } else {
+            if originalBeforeEdit.creditCardId != nil && !originalBeforeEdit.isCreditCardInvoicePayment {
+                validated.creditCardInvoiceYearMonthKey = nil
+                validated.creditCardInvoiceId = nil
+            }
             if !accounts.contains(where: { $0.id == validated.accountId }), let fallbackAcc = accounts.first {
                 validated.accountId = fallbackAcc.id
             }
+            if didUserChangeDate {
+                if isDateInFuture(validated.date, referenceNow: now) && originalBeforeEdit.isPaid == tx.isPaid {
+                    validated.isPaid = false
+                }
+            } else if validated.isPaid && !originalBeforeEdit.isPaid && isDateInFuture(validated.date, referenceNow: now) {
+                validated.date = now
+            }
         }
-        if !categories.contains(where: { $0.id == validated.categoryId }), let fallbackCat = categories.first(where: { $0.type == validated.type }) ?? categories.first {
+
+        if !categories.contains(where: { $0.id == validated.categoryId }),
+           let fallbackCat = categories.first(where: { $0.type == validated.type }) ?? categories.first {
             validated.categoryId = fallbackCat.id
         }
 
-        if let idx = transactions.firstIndex(where: { $0.id == validated.id }) {
-            let originalBeforeEdit = transactions[idx]
-            let didUserChangeDate = !calendar.isDate(validated.date, inSameDayAs: originalBeforeEdit.date)
-            if !isCardExp {
-                if didUserChangeDate {
-                    if isDateInFuture(validated.date, referenceNow: now) && originalBeforeEdit.isPaid == validated.isPaid {
-                        validated.isPaid = false
+        if !validated.isCreditCardInvoicePayment {
+            markAffectedInvoice(cardId: validated.creditCardId, ymKey: validated.creditCardInvoiceYearMonthKey)
+        }
+
+        if let quotaId = validated.linkedQuotaId {
+            let qComps = calendar.dateComponents([.year, .month], from: validated.date)
+            if let qy = qComps.year, let qm = qComps.month {
+                validated.linkedQuotaYearMonthKey = qy * 100 + qm
+            }
+            if validated.linkedEntityID == nil {
+                validated.linkedEntityID = validated.linkedInvestmentId ?? quotaId
+            }
+        }
+
+        let baseCleanName = Self.stripInstallmentSuffix(from: validated.name)
+        let didUserChangeAmount = abs(validated.amount - originalBeforeEdit.amount) > 0.005
+        transactions[targetIdx] = validated
+        var editedIds: [UUID] = [validated.id]
+
+        if scope != .onlyThis, let groupId = validated.seriesGroupId {
+            let referenceDate = calendar.startOfDay(for: originalBeforeEdit.date)
+            let referenceInstallmentIdx = originalBeforeEdit.installmentIndex
+            let newDayComponent = calendar.component(.day, from: validated.date)
+            let didChangeCard = validated.creditCardId != originalBeforeEdit.creditCardId
+
+            for idx in transactions.indices {
+                guard transactions[idx].id != validated.id,
+                      transactions[idx].seriesGroupId == groupId else { continue }
+
+                let shouldApply: Bool
+                switch scope {
+                case .onlyThis:
+                    shouldApply = false
+                case .allInSeries:
+                    shouldApply = true
+                case .thisAndFuture:
+                    if let refInst = referenceInstallmentIdx, let otherInst = transactions[idx].installmentIndex {
+                        shouldApply = otherInst >= refInst
+                    } else {
+                        shouldApply = calendar.startOfDay(for: transactions[idx].date) >= referenceDate
                     }
-                } else if validated.isPaid && !originalBeforeEdit.isPaid && isDateInFuture(validated.date, referenceNow: now) {
-                    validated.date = now
+                }
+
+                if shouldApply {
+                    if !transactions[idx].isCreditCardInvoicePayment {
+                        markAffectedInvoice(cardId: transactions[idx].creditCardId, ymKey: transactions[idx].creditCardInvoiceYearMonthKey)
+                    }
+
+                    if transactions[idx].linkedContractId != nil && !didUserChangeAmount {
+                        // Preserva o valor individual da parcela do contrato
+                    } else if let projCorr = transactions[idx].projectedInstallmentCorrectionAmount,
+                              projCorr > 0,
+                              let newBase = validated.baseInstallmentRegisteredAmount {
+                        transactions[idx].baseInstallmentRegisteredAmount = newBase
+                        transactions[idx].amount = ((newBase + projCorr) * 100.0).rounded() / 100.0
+                    } else {
+                        transactions[idx].amount = validated.amount
+                    }
+
+                    transactions[idx].type = validated.type
+                    transactions[idx].categoryId = validated.categoryId
+                    transactions[idx].accountId = validated.accountId
+                    transactions[idx].creditCardId = validated.creditCardId
+                    transactions[idx].ignoreInConsolidated = validated.ignoreInConsolidated
+                    if validated.recurrenceMode == .recurring, let freq = validated.recurrenceFrequency {
+                        transactions[idx].recurrenceFrequency = freq
+                    }
+                    if transactions[idx].linkedContractId == nil {
+                        transactions[idx].details = validated.details
+                    }
+                    if validated.needsReview == false && transactions[idx].needsReview == true {
+                        transactions[idx].needsReview = false
+                    }
+
+                    if didUserChangeDate {
+                        var comps = calendar.dateComponents([.year, .month], from: transactions[idx].date)
+                        if let monthStart = calendar.date(from: comps),
+                           let range = calendar.range(of: .day, in: .month, for: monthStart) {
+                            comps.day = min(max(newDayComponent, range.lowerBound), range.upperBound - 1)
+                            if let updatedSeriesDate = calendar.date(from: comps) {
+                                transactions[idx].date = updatedSeriesDate
+                            }
+                        }
+                    }
+
+                    if let siblingCardId = transactions[idx].creditCardId,
+                       !transactions[idx].isCreditCardInvoicePayment,
+                       let siblingCard = creditCard(for: siblingCardId) {
+                        transactions[idx].accountId = siblingCard.id
+                        transactions[idx].isPaid = false
+                        if didUserChangeDate || didChangeCard || transactions[idx].creditCardInvoiceYearMonthKey == nil {
+                            let alloc = CreditCardEngine.allocateInvoice(forPurchaseDate: transactions[idx].date, card: siblingCard, calendar: calendar)
+                            transactions[idx].creditCardInvoiceYearMonthKey = alloc.yearMonthKey
+                            transactions[idx].creditCardInvoiceId = nil
+                        }
+                        markAffectedInvoice(cardId: siblingCard.id, ymKey: transactions[idx].creditCardInvoiceYearMonthKey)
+                    } else if transactions[idx].creditCardId == nil {
+                        transactions[idx].creditCardInvoiceYearMonthKey = nil
+                        transactions[idx].creditCardInvoiceId = nil
+                        if isDateInFuture(transactions[idx].date, referenceNow: now) {
+                            transactions[idx].isPaid = false
+                        }
+                    }
+
+                    if transactions[idx].recurrenceMode == .installment,
+                       let instIdx = transactions[idx].installmentIndex,
+                       let instTotal = transactions[idx].installmentTotal {
+                        transactions[idx].name = "\(baseCleanName) (\(instIdx)/\(instTotal))"
+                    } else {
+                        transactions[idx].name = baseCleanName
+                    }
+
+                    editedIds.append(transactions[idx].id)
                 }
             }
-            transactions[idx] = validated
-            if validated.linkedProfileTransactionId != nil {
-                syncMirroredProfileTransaction(from: validated)
-            }
-            if let oldCid = originalBeforeEdit.creditCardId,
-               let oldYM = originalBeforeEdit.creditCardInvoiceYearMonthKey,
-               !originalBeforeEdit.isCreditCardInvoicePayment {
-                syncCreditCardInvoice(cardId: oldCid, yearMonthKey: oldYM, saveAfter: false)
-            }
-            if let newCid = validated.creditCardId,
-               let newYM = validated.creditCardInvoiceYearMonthKey,
-               !validated.isCreditCardInvoicePayment {
-                syncCreditCardInvoice(cardId: newCid, yearMonthKey: newYM, saveAfter: false)
-            }
-            sortTransactions()
-            invalidateDerivedCaches()
-            saveToDisk()
-            cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: validated.id, operation: .upsert, entity: validated)
         }
+
+        let editedIdSet = Set(editedIds)
+        for editedId in editedIds {
+            if let idx = transactions.firstIndex(where: { $0.id == editedId }),
+               transactions[idx].linkedProfileTransactionId != nil {
+                syncMirroredProfileTransaction(from: transactions[idx])
+            }
+        }
+
+        for pairKey in affectedCardInvoices.sorted() {
+            let parts = pairKey.split(separator: "|")
+            if parts.count == 2,
+               let cardId = UUID(uuidString: String(parts[0])),
+               let ymKey = Int(parts[1]) {
+                syncCreditCardInvoice(cardId: cardId, yearMonthKey: ymKey, saveAfter: false)
+            }
+        }
+
+        sortTransactions()
+        invalidateDerivedCaches()
+        saveToDisk()
+
+        for tx in transactions where editedIdSet.contains(tx.id) {
+            cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: tx.id, operation: .upsert, entity: tx)
+        }
+    }
+
+    private static func stripInstallmentSuffix(from title: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"\s*\(\d+/\d+\)\s*$"#) else { return title }
+        let range = NSRange(title.startIndex..<title.endIndex, in: title)
+        let stripped = regex.stringByReplacingMatches(in: title, options: [], range: range, withTemplate: "")
+        return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     @discardableResult
@@ -1458,19 +1623,94 @@ public final class FinancialDataStore: ObservableObject {
         )
     }
 
-    public func deleteTransaction(_ transactionId: UUID) {
+    public func deleteTransaction(_ transactionId: UUID, scope: SeriesDeleteScope = .onlyThis) {
         guard let targetTx = transactions.first(where: { $0.id == transactionId }) else { return }
-        revertLinkedEntities(for: targetTx)
-        transactions.removeAll { $0.id == transactionId }
-        if targetTx.isCreditCardExpense,
-           let cid = targetTx.creditCardId,
-           let ymKey = targetTx.creditCardInvoiceYearMonthKey {
-            syncCreditCardInvoice(cardId: cid, yearMonthKey: ymKey, saveAfter: false)
+
+        var affectedCardInvoices: Set<String> = []
+        func collectCardInvoices(from list: [FinancialTransaction]) {
+            for tx in list where !tx.isCreditCardInvoicePayment {
+                if let cId = tx.creditCardId, let ym = tx.creditCardInvoiceYearMonthKey {
+                    affectedCardInvoices.insert("\(cId.uuidString)|\(ym)")
+                }
+            }
         }
+        func syncCollectedCardInvoices() {
+            for pairKey in affectedCardInvoices.sorted() {
+                let parts = pairKey.split(separator: "|")
+                if parts.count == 2,
+                   let cardId = UUID(uuidString: String(parts[0])),
+                   let ymKey = Int(parts[1]) {
+                    syncCreditCardInvoice(cardId: cardId, yearMonthKey: ymKey, saveAfter: false)
+                }
+            }
+        }
+
+        let txsToDelete: [FinancialTransaction]
+        if scope == .onlyThis || !targetTx.isPartOfSeries || targetTx.seriesGroupId == nil {
+            let mirrorTxs = targetTx.linkedProfileTransactionId.flatMap { mId in
+                transactions.first(where: { $0.id == mId })
+            }.map { [$0] } ?? []
+            txsToDelete = [targetTx] + mirrorTxs
+        } else if let groupId = targetTx.seriesGroupId {
+            switch scope {
+            case .onlyThis:
+                let mirrorTxs = targetTx.linkedProfileTransactionId.flatMap { mId in
+                    transactions.first(where: { $0.id == mId })
+                }.map { [$0] } ?? []
+                txsToDelete = [targetTx] + mirrorTxs
+            case .allInSeries:
+                let primarySeries = transactions.filter { $0.seriesGroupId == groupId }
+                let mirrorIds = Set(primarySeries.compactMap(\.linkedProfileTransactionId))
+                let mirrorSeries = transactions.filter { mirrorIds.contains($0.id) }
+                txsToDelete = primarySeries + mirrorSeries
+            case .thisAndPending:
+                let referenceDate = calendar.startOfDay(for: targetTx.date)
+                let referenceInstallmentIdx = targetTx.installmentIndex
+
+                let primarySelected = transactions.filter { tx in
+                    guard tx.seriesGroupId == groupId else { return false }
+                    if tx.id == targetTx.id { return true }
+                    guard !tx.isPaid else { return false }
+                    if let refInst = referenceInstallmentIdx, let otherInst = tx.installmentIndex {
+                        return otherInst >= refInst
+                    } else {
+                        return calendar.startOfDay(for: tx.date) >= referenceDate
+                    }
+                }
+                let mirrorIds = Set(primarySelected.compactMap(\.linkedProfileTransactionId))
+                let mirrorSelected = transactions.filter { mirrorIds.contains($0.id) }
+                txsToDelete = primarySelected + mirrorSelected
+            }
+        } else {
+            txsToDelete = [targetTx]
+        }
+
+        let mirrorGroupIds = Set(txsToDelete.compactMap(\.linkedProfileTransactionId).compactMap { mId in
+            transactions.first(where: { $0.id == mId })?.seriesGroupId
+        })
+        let deletedIds = Array(Set(txsToDelete.map(\.id)))
+        let removeSet = Set(deletedIds)
+
+        collectCardInvoices(from: txsToDelete)
+        for tx in txsToDelete {
+            revertLinkedEntities(for: tx)
+        }
+        transactions.removeAll { removeSet.contains($0.id) }
+
+        if scope == .thisAndPending && targetTx.recurrenceMode == .recurring, let groupId = targetTx.seriesGroupId {
+            for idx in transactions.indices where transactions[idx].seriesGroupId == groupId || (transactions[idx].seriesGroupId.map { mirrorGroupIds.contains($0) } ?? false) {
+                transactions[idx].isCanceledRecurringSeries = true
+                cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactions[idx].id, operation: .upsert, entity: transactions[idx])
+            }
+        }
+
+        syncCollectedCardInvoices()
         sortTransactions()
         invalidateDerivedCaches()
         saveToDisk()
-        cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactionId, operation: .delete)
+        for delId in deletedIds {
+            cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: delId, operation: .delete)
+        }
     }
 
     // MARK: - Operações em Parcelas de Cartão de Crédito (Excluir da Fatura em Diante & Adiantar)

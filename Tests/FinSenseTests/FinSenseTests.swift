@@ -1307,4 +1307,133 @@ final class FinSenseTests: XCTestCase {
         XCTAssertEqual(env.realizedExpense, 140.0, accuracy: 0.01)
         XCTAssertEqual(store.totalConsolidatedPatrimonyNow, 832.0, accuracy: 0.01)
     }
+
+    @MainActor
+    func testSeriesEditAndDeleteScopesForInstallmentsAndRecurring() throws {
+        let store = FinancialDataStore(customFileURL: tempDatabaseURL)
+        store.createAccount(name: "Conta Série", initialBalance: 5000.0)
+        guard let acc = store.accounts.first,
+              let cat = store.categories.first(where: { $0.type == .expense })?.id else {
+            return XCTFail("Expected account and category")
+        }
+        let card = store.addCreditCard(
+            name: "Cartão Série",
+            totalLimit: 5000.0,
+            closingDay: 25,
+            bestPurchaseDay: 26,
+            dueDay: 5,
+            defaultPaymentAccountId: acc.id
+        )
+
+        let cal = store.calendar
+        let jan10 = cal.date(from: DateComponents(year: 2026, month: 1, day: 10))!
+        let jun30 = cal.date(from: DateComponents(year: 2026, month: 6, day: 30))!
+        let dec31 = cal.date(from: DateComponents(year: 2026, month: 12, day: 31))!
+
+        // 1. Série parcelada em conta (4x)
+        let bankSeriesId = UUID()
+        var bankTxs: [FinancialTransaction] = []
+        for i in 1...4 {
+            let d = cal.date(byAdding: .month, value: i - 1, to: jan10)!
+            let tx = store.createTransaction(
+                name: "Curso Swift (\(i)/4)",
+                amount: 100.0,
+                date: d,
+                type: .expense,
+                isPaid: i == 1,
+                categoryId: cat,
+                accountId: acc.id,
+                recurrenceMode: .installment,
+                installmentIndex: i,
+                installmentTotal: 4,
+                seriesGroupId: bankSeriesId
+            )
+            bankTxs.append(tx)
+        }
+
+        // Editar parcela 2 com .thisAndFuture (altera 2, 3 e 4; mantém 1 intacta)
+        var editP2 = bankTxs[1]
+        editP2.name = "Curso iOS (2/4)"
+        editP2.amount = 150.0
+        store.updateTransaction(editP2, scope: .thisAndFuture, referenceNow: jan10)
+
+        let updatedBankSeries = store.transactions
+            .filter { $0.seriesGroupId == bankSeriesId }
+            .sorted { ($0.installmentIndex ?? 0) < ($1.installmentIndex ?? 0) }
+        XCTAssertEqual(updatedBankSeries.count, 4)
+        XCTAssertEqual(updatedBankSeries[0].name, "Curso Swift (1/4)")
+        XCTAssertEqual(updatedBankSeries[0].amount, 100.0, accuracy: 0.01)
+        XCTAssertEqual(updatedBankSeries[1].name, "Curso iOS (2/4)")
+        XCTAssertEqual(updatedBankSeries[2].name, "Curso iOS (3/4)")
+        XCTAssertEqual(updatedBankSeries[3].name, "Curso iOS (4/4)")
+        XCTAssertEqual(updatedBankSeries[1].amount, 150.0, accuracy: 0.01)
+        XCTAssertEqual(updatedBankSeries[2].amount, 150.0, accuracy: 0.01)
+        XCTAssertEqual(updatedBankSeries[3].amount, 150.0, accuracy: 0.01)
+
+        // Editar parcela 1 com .onlyThis não altera irmãs
+        var editP1 = updatedBankSeries[0]
+        editP1.amount = 120.0
+        store.updateTransaction(editP1, scope: .onlyThis, referenceNow: jan10)
+        XCTAssertEqual(store.transactions.first(where: { $0.id == bankTxs[0].id })?.amount ?? 0.0, 120.0, accuracy: 0.01)
+        XCTAssertEqual(store.transactions.first(where: { $0.id == bankTxs[1].id })?.amount ?? 0.0, 150.0, accuracy: 0.01)
+
+        // Editar parcela 1 com .allInSeries altera todas
+        var editAll = store.transactions.first(where: { $0.id == bankTxs[0].id })!
+        editAll.name = "Curso Completo (1/4)"
+        editAll.amount = 200.0
+        store.updateTransaction(editAll, scope: .allInSeries, referenceNow: jan10)
+        for idx in 1...4 {
+            let item = try XCTUnwrap(store.transactions.first(where: { $0.seriesGroupId == bankSeriesId && $0.installmentIndex == idx }))
+            XCTAssertEqual(item.name, "Curso Completo (\(idx)/4)")
+            XCTAssertEqual(item.amount, 200.0, accuracy: 0.01)
+        }
+
+        // 2. Recorrente: apagar .thisAndPending a partir da 2ª ocorrência mantém 1ª paga e cancela geração futura
+        let recFirst = store.createTransaction(
+            name: "Academia",
+            amount: 99.0,
+            date: jan10,
+            type: .expense,
+            isPaid: true,
+            categoryId: cat,
+            accountId: acc.id,
+            recurrenceMode: .recurring
+        )
+        let recSeriesId = try XCTUnwrap(recFirst.seriesGroupId)
+        store.ensureRecurringTransactionsMaterialized(upTo: jun30)
+        let recItems = store.transactions
+            .filter { $0.seriesGroupId == recSeriesId }
+            .sorted { $0.date < $1.date }
+        XCTAssertGreaterThanOrEqual(recItems.count, 3)
+
+        store.deleteTransaction(recItems[1].id, scope: .thisAndPending)
+        let remainingRec = store.transactions.filter { $0.seriesGroupId == recSeriesId }
+        XCTAssertEqual(remainingRec.count, 1)
+        XCTAssertEqual(remainingRec.first?.id, recFirst.id)
+        XCTAssertEqual(remainingRec.first?.isCanceledRecurringSeries, true)
+
+        // Materialização futura não deve recriar parcelas canceladas
+        store.ensureRecurringTransactionsMaterialized(upTo: dec31)
+        XCTAssertEqual(store.transactions.filter { $0.seriesGroupId == recSeriesId }.count, 1)
+
+        // 3. Cartão parcelado: editar todas e excluir todas
+        let cardInstallments = store.createCreditCardInstallments(
+            name: "Fone Bluetooth",
+            totalAmount: 300.0,
+            purchaseDate: jan10,
+            categoryId: cat,
+            cardId: card.id,
+            installmentsCount: 3
+        )
+        var cardFirst = cardInstallments[0]
+        cardFirst.name = "Headset Pro (1/3)"
+        cardFirst.amount = 120.0
+        store.updateTransaction(cardFirst, scope: .allInSeries, referenceNow: jan10)
+        XCTAssertEqual(store.usedLimit(for: card.id), 360.0, accuracy: 0.01)
+
+        store.deleteTransaction(cardInstallments[1].id, scope: .allInSeries)
+        let cardGroupId = try XCTUnwrap(cardFirst.seriesGroupId)
+        XCTAssertTrue(store.transactions.filter { $0.seriesGroupId == cardGroupId }.isEmpty)
+        XCTAssertEqual(store.usedLimit(for: card.id), 0.0, accuracy: 0.01)
+    }
 }
