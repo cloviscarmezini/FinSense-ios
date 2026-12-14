@@ -1,6 +1,7 @@
 // Sources/FinSense/Services/CloudSyncService.swift
 import Foundation
 import Combine
+import CryptoKit
 import Network
 import SwiftUI
 import UIKit
@@ -47,6 +48,8 @@ public final class CloudSyncService: ObservableObject {
 
     private var outboxQueue: [LocalSyncMutation] = []
     private let outboxFileURL: URL
+    private let fingerprintsFileURL: URL
+    private var lastSyncedFingerprints: [String: String] = [:]
     private let outboxPersistenceQueue = DispatchQueue(label: "br.com.finsense.ios.outboxPersistence", qos: .utility)
     private static let payloadEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -115,8 +118,77 @@ public final class CloudSyncService: ObservableObject {
         lastStatusETag = nil
         outboxQueue.removeAll()
         saveOutboxQueue()
+        lastSyncedFingerprints.removeAll()
+        saveFingerprints()
         pendingMutationsCount = 0
         evaluateInitialStatus()
+    }
+
+    private func fingerprintKey(_ entityName: String, _ entityId: UUID) -> String {
+        "\(entityName):\(entityId.uuidString.lowercased())"
+    }
+
+    private func canonicalPayloadFingerprint(_ payloadJSON: String) -> String? {
+        guard let data = payloadJSON.data(using: .utf8),
+              var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        obj.removeValue(forKey: "updated_at")
+        obj.removeValue(forKey: "updatedAt")
+        obj.removeValue(forKey: "created_at")
+        obj.removeValue(forKey: "createdAt")
+        let keysToStripNull = obj.keys.filter { obj[$0] is NSNull }
+        for k in keysToStripNull { obj.removeValue(forKey: k) }
+
+        guard let canonicalData = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else {
+            return nil
+        }
+        let digest = SHA256.hash(data: canonicalData)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func loadFingerprints() {
+        guard let data = try? Data(contentsOf: fingerprintsFileURL),
+              let dict = try? JSONDecoder().decode([String: String].self, from: data) else { return }
+        lastSyncedFingerprints = dict
+    }
+
+    private func saveFingerprints() {
+        let targetURL = fingerprintsFileURL
+        let snapshot = lastSyncedFingerprints
+        outboxPersistenceQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? data.write(to: targetURL, options: .atomic)
+        }
+    }
+
+    private func entityDependencyPriority(_ entityName: String, operation: SyncOperation) -> Int {
+        if operation == .delete {
+            switch entityName {
+            case "financial_transactions", "amortization_plans", "reconciliation_rules", "asset_items": return 1
+            case "credit_card_invoices", "category_provisions", "category_quota_rules", "sinking_funds": return 2
+            case "credit_cards", "credit_contracts", "investment_items", "debt_items": return 3
+            default: return 4
+            }
+        }
+        switch entityName {
+        case "financial_profiles": return 0
+        case "bank_accounts", "categories": return 1
+        case "credit_cards": return 2
+        case "credit_contracts", "investment_items", "debt_items": return 3
+        case "credit_card_invoices", "amortization_plans", "category_provisions", "category_quota_rules", "sinking_funds": return 4
+        case "financial_transactions": return 6
+        default: return 5
+        }
+    }
+
+    private func sortOutboxByDependency() {
+        outboxQueue.sort { a, b in
+            let pa = entityDependencyPriority(a.entityName, operation: a.operation)
+            let pb = entityDependencyPriority(b.entityName, operation: b.operation)
+            if pa != pb { return pa < pb }
+            return a.updatedAt < b.updatedAt
+        }
     }
 
     public func resetCloudData(targets: [String]? = nil) async throws {
@@ -140,7 +212,9 @@ public final class CloudSyncService: ObservableObject {
         self.authService = authService
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         self.outboxFileURL = docs.appendingPathComponent("sync_outbox_queue.json")
+        self.fingerprintsFileURL = docs.appendingPathComponent("sync_fingerprints.json")
         
+        loadFingerprints()
         loadOutboxQueue()
         startNetworkMonitoring()
         evaluateInitialStatus()
@@ -303,12 +377,37 @@ public final class CloudSyncService: ObservableObject {
     ) {
         guard isEnabled else { return }
 
+        let key = fingerprintKey(entityName, entityId)
+
+        if operation == .delete {
+            if lastSyncedFingerprints[key] == nil,
+               outboxQueue.contains(where: { $0.entityName == entityName && $0.entityId == entityId }) {
+                outboxQueue.removeAll { $0.entityName == entityName && $0.entityId == entityId }
+                saveOutboxQueue()
+                pendingMutationsCount = outboxQueue.count
+                evaluateInitialStatus()
+                return
+            }
+        }
+
         let payloadJSON: String? = {
             guard let entity, operation != .delete else { return nil }
             guard let data = try? Self.payloadEncoder.encode(entity),
                   let str = String(data: data, encoding: .utf8) else { return nil }
             return str
         }()
+
+        if operation != .delete,
+           let payloadJSON,
+           let newFP = canonicalPayloadFingerprint(payloadJSON),
+           let syncedFP = lastSyncedFingerprints[key],
+           newFP == syncedFP {
+            outboxQueue.removeAll { $0.entityName == entityName && $0.entityId == entityId }
+            saveOutboxQueue()
+            pendingMutationsCount = outboxQueue.count
+            evaluateInitialStatus()
+            return
+        }
 
         let mutation = LocalSyncMutation(
             entityName: entityName,
@@ -372,6 +471,7 @@ public final class CloudSyncService: ObservableObject {
             let isLocalEmpty = store.transactions.isEmpty && store.accounts.isEmpty && store.categories.isEmpty && store.contracts.isEmpty && store.investments.isEmpty && store.debts.isEmpty
             let effectiveSinceRevision: Int64 = isLocalEmpty ? 0 : Int64(lastServerRevision)
 
+            sortOutboxByDependency()
             let batchToSend = Array(outboxQueue.prefix(currentBatchSize))
             let currentBatchCount = batchToSend.count
             let payload = SyncPushPullRequest(
@@ -401,6 +501,16 @@ public final class CloudSyncService: ObservableObject {
 
                 let ackIds = response.acknowledgedMutationIds
                 let processedSet: Set<UUID> = Set(ackIds)
+                for mut in batchToSend where processedSet.contains(mut.id) {
+                    let key = fingerprintKey(mut.entityName, mut.entityId)
+                    if mut.operation == .delete {
+                        lastSyncedFingerprints.removeValue(forKey: key)
+                    } else if let json = mut.payloadJSON, let fp = canonicalPayloadFingerprint(json) {
+                        lastSyncedFingerprints[key] = fp
+                    }
+                }
+                saveFingerprints()
+
                 let previousOutboxCount = outboxQueue.count
                 outboxQueue.removeAll { (item: LocalSyncMutation) in processedSet.contains(item.id) }
                 saveOutboxQueue()
@@ -430,12 +540,12 @@ public final class CloudSyncService: ObservableObject {
                 remoteLatestRevision = response.latestRevision
                 lastStatusETag = nil
 
-                if outboxQueue.isEmpty {
+                if outboxQueue.isEmpty && !(response.hasMore ?? false) {
                     syncStatus = .synced(lastSync: now)
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     break
-                } else if outboxQueue.count < previousOutboxCount {
-                    // Houve redução na fila: continua para descarregar o lote seguinte dentro desta sync manual
+                } else if outboxQueue.count < previousOutboxCount || (response.hasMore ?? false) {
+                    // Houve redução na fila ou há mais páginas no servidor: continua
                     continue
                 } else {
                     syncStatus = .outOfSync(pendingCount: outboxQueue.count, reason: "Alterações pendentes")

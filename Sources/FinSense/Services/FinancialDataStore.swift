@@ -2,6 +2,7 @@
 import Foundation
 import SwiftUI
 import Combine
+import CryptoKit
 
 public enum DashboardPeriodMode: String, Codable, CaseIterable, Identifiable, Hashable {
     case monthly
@@ -5092,6 +5093,20 @@ public final class FinancialDataStore: ObservableObject {
         return quotasEstimated + categoriesEstimated
     }
 
+    private static func deterministicRecurringUUID(seriesGroupId: UUID, occurrenceIndex: Int, suffix: String) -> UUID {
+        let seed = "finsense-recurring:\(seriesGroupId.uuidString.lowercased()):\(occurrenceIndex):\(suffix)"
+        let digest = Array(SHA256.hash(data: Data(seed.utf8)))
+        var bytes = (
+            digest[0], digest[1], digest[2], digest[3],
+            digest[4], digest[5], digest[6], digest[7],
+            digest[8], digest[9], digest[10], digest[11],
+            digest[12], digest[13], digest[14], digest[15]
+        )
+        bytes.6 = (bytes.6 & 0x0F) | 0x50
+        bytes.8 = (bytes.8 & 0x3F) | 0x80
+        return UUID(uuid: bytes)
+    }
+
     public func ensureRecurringTransactionsMaterialized(upTo targetDate: Date) {
         let recurringTxs = transactions.filter { $0.recurrenceMode == .recurring && $0.seriesGroupId != nil }
         guard !recurringTxs.isEmpty else { return }
@@ -5110,7 +5125,13 @@ public final class FinancialDataStore: ObservableObject {
                 let nextDate = freq.nextDate(from: currentLastDate, occurrenceIndex: 1, calendar: calendar)
                 if nextDate <= currentLastDate { break }
                 currentIndex += 1
+                let newId = Self.deterministicRecurringUUID(seriesGroupId: groupId, occurrenceIndex: currentIndex, suffix: "main")
+                if transactions.contains(where: { $0.id == newId }) {
+                    currentLastDate = nextDate
+                    continue
+                }
                 let newTx = FinancialTransaction(
+                    id: newId,
                     name: lastTx.name,
                     details: lastTx.details,
                     amount: lastTx.amount,
