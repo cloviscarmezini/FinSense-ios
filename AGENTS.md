@@ -79,6 +79,9 @@ FinSense-ios (Mobile App)
   - **Gestão de Parcelas na Fatura (`CreditCardsManagerView`):**
     - É possível excluir uma compra parcelada **da fatura selecionada em diante** (`deleteCreditCardInstallmentsFromInvoice`), além de excluir somente a parcela atual ou todas as parcelas.
     - É possível **adiantar parcelas futuras** (`advanceCreditCardInstallments`) escolhendo a quantidade desejada para mover à fatura selecionada, com adiantamento consecutivo das parcelas restantes para as faturas seguintes.
+  - **Arquivamento (*Soft Archive*) & Exclusão em Cascata:**
+    - `CreditCard` possui `isArchived` e `archivedAt`; cartões arquivados ficam na aba `Arquivados`, ocultos dos seletores de nova compra e sem somar no limite disponível, preservando faturas e parcelas futuras.
+    - `deleteCreditCard` executa exclusão em cascata atômica de cartão, faturas e transações vinculadas.
 
 ### 2.2. Visibilidade do Descasamento de Caixa (Vale Intramês)
 - **Ancoragem no Acumulado Consolidado Anterior:**

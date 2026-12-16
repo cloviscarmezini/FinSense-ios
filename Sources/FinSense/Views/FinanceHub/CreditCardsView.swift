@@ -13,8 +13,15 @@ public struct CreditCardsManagerView: View {
         return cal.component(.year, from: now) * 100 + cal.component(.month, from: now)
     }()
 
+    private enum CreditCardsTab: Hashable {
+        case active
+        case archived
+    }
+
+    @State private var selectedTab: CreditCardsTab = .active
     @State private var isAddCardPresented: Bool = false
     @State private var editingCard: CreditCard? = nil
+    @State private var cardPendingArchive: CreditCard? = nil
     @State private var cardPendingDelete: CreditCard? = nil
 
     @State private var isNewPurchasePresented: Bool = false
@@ -38,11 +45,15 @@ public struct CreditCardsManagerView: View {
         }
     }
 
+    private var displayedCards: [CreditCard] {
+        selectedTab == .active ? store.unarchivedCreditCards : store.archivedCreditCards
+    }
+
     private var activeCard: CreditCard? {
-        if let id = selectedCardId, let found = store.creditCard(for: id) {
+        if let id = selectedCardId, let found = displayedCards.first(where: { $0.id == id }) {
             return found
         }
-        return store.creditCards.first
+        return displayedCards.first
     }
 
     public var body: some View {
@@ -55,11 +66,17 @@ public struct CreditCardsManagerView: View {
                     if store.creditCards.isEmpty {
                         emptyStateView
                     } else {
-                        cardSelectorStrip
+                        tabSelectorBar
 
-                        if let card = activeCard {
-                            cardLimitHeroCard(card)
-                            invoiceBrowserSection(for: card)
+                        if displayedCards.isEmpty {
+                            emptyTabStateView
+                        } else {
+                            cardSelectorStrip
+
+                            if let card = activeCard {
+                                cardLimitHeroCard(card)
+                                invoiceBrowserSection(for: card)
+                            }
                         }
                     }
 
@@ -149,14 +166,45 @@ public struct CreditCardsManagerView: View {
             Text("Deseja excluir \"\(tx.name)\" (\(AppFormatters.currency(tx.amount)))? O total da fatura será recalculado automaticamente.")
         }
         .confirmationDialog(
-            "Excluir Cartão?",
+            "Arquivar Cartão?",
+            isPresented: Binding(
+                get: { cardPendingArchive != nil },
+                set: { if !$0 { cardPendingArchive = nil } }
+            ),
+            presenting: cardPendingArchive
+        ) { card in
+            Button("Arquivar Cartão") {
+                store.archiveCreditCard(card.id)
+                cardPendingArchive = nil
+                syncSelection(resetMonth: true)
+            }
+            Button("Cancelar", role: .cancel) {
+                cardPendingArchive = nil
+            }
+        } message: { card in
+            let openDebt = store.usedLimit(for: card.id)
+            if openDebt > 0.01 {
+                Text("\"\(card.name)\" será movido para Arquivados e bloqueado para novas compras. Saldo em aberto de \(AppFormatters.currency(openDebt)) continuará ativo nas faturas.")
+            } else {
+                Text("\"\(card.name)\" será movido para Arquivados e bloqueado para novas compras.")
+            }
+        }
+        .confirmationDialog(
+            "Excluir Cartão Permanentemente?",
             isPresented: Binding(
                 get: { cardPendingDelete != nil },
                 set: { if !$0 { cardPendingDelete = nil } }
             ),
             presenting: cardPendingDelete
         ) { card in
-            Button("Excluir Cartão", role: .destructive) {
+            if !card.isArchived {
+                Button("Arquivar em vez de excluir") {
+                    store.archiveCreditCard(card.id)
+                    cardPendingDelete = nil
+                    syncSelection(resetMonth: true)
+                }
+            }
+            Button("Excluir Permanentemente", role: .destructive) {
                 store.deleteCreditCard(card.id)
                 cardPendingDelete = nil
                 syncSelection(resetMonth: true)
@@ -165,7 +213,8 @@ public struct CreditCardsManagerView: View {
                 cardPendingDelete = nil
             }
         } message: { card in
-            Text("O cartão \"\(card.name)\" será removido. Projeções de faturas em aberto serão canceladas.")
+            let impact = store.creditCardDeletionImpact(card.id)
+            Text("Esta ação é irreversível: removerá \"\(card.name)\", \(impact.transactionCount) transação(ões) e \(AppFormatters.currency(impact.openDebtAmount)) em aberto, além de todas as faturas.")
         }
     }
 
@@ -224,12 +273,48 @@ public struct CreditCardsManagerView: View {
         .padding(.horizontal, 20)
     }
 
+    // MARK: - Tab Selector Bar
+
+    private var tabSelectorBar: some View {
+        let archivedCount = store.archivedCreditCards.count
+        return Picker("", selection: $selectedTab) {
+            Text("Ativos (\(store.unarchivedCreditCards.count))").tag(CreditCardsTab.active)
+            Text(archivedCount > 0 ? "Arquivados (\(archivedCount))" : "Arquivados").tag(CreditCardsTab.archived)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 20)
+        .onChange(of: selectedTab) { _, _ in
+            selectedCardId = displayedCards.first?.id
+            syncSelection(resetMonth: true)
+        }
+    }
+
+    private var emptyTabStateView: some View {
+        LiquidGlassCard(cornerRadius: 20, padding: 20) {
+            VStack(spacing: 10) {
+                Image(systemName: selectedTab == .archived ? "archivebox" : "creditcard")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.secondary)
+                Text(selectedTab == .archived ? "Nenhum Cartão Arquivado" : "Nenhum Cartão Ativo")
+                    .font(.system(size: 16, weight: .bold))
+                Text(selectedTab == .archived
+                     ? "Cartões arquivados mantêm faturas e parcelas futuras até a quitação."
+                     : "Todos os cartões estão arquivados.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, 20)
+    }
+
     // MARK: - Card Selector Strip
 
     private var cardSelectorStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
-                ForEach(store.creditCards) { card in
+                ForEach(displayedCards) { card in
                     let isSelected = card.id == activeCard?.id
                     let available = store.availableLimit(for: card.id)
 
@@ -253,7 +338,7 @@ public struct CreditCardsManagerView: View {
                                     .font(.system(size: 14, weight: .bold))
                                     .foregroundStyle(Color.primary)
                                     .lineLimit(1)
-                                Text("Disp: \(AppFormatters.currency(available))")
+                                Text(card.isArchived ? "Arquivado" : "Disp: \(AppFormatters.currency(available))")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(Color.secondary)
                             }
@@ -306,6 +391,14 @@ public struct CreditCardsManagerView: View {
                                 .padding(.vertical, 2)
                                 .background(Capsule().fill(Color(hex: card.colorHex).opacity(0.20)))
                                 .foregroundStyle(Color(hex: card.colorHex))
+                            if card.isArchived {
+                                Text("Arquivado")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.secondary.opacity(0.20)))
+                                    .foregroundStyle(Color.secondary)
+                            }
                         }
 
                         Text("Fecha \(card.closingDay) • Melhor compra \(card.bestPurchaseDay) • Vence \(card.dueDay)")
@@ -320,10 +413,24 @@ public struct CreditCardsManagerView: View {
                     Spacer()
 
                     Menu {
-                        Button {
-                            editingCard = card
-                        } label: {
-                            Label("Editar Cartão", systemImage: "pencil")
+                        if card.isArchived {
+                            Button {
+                                store.unarchiveCreditCard(card.id)
+                                syncSelection(resetMonth: true)
+                            } label: {
+                                Label("Desarquivar Cartão", systemImage: "arrow.uturn.backward.circle")
+                            }
+                        } else {
+                            Button {
+                                editingCard = card
+                            } label: {
+                                Label("Editar Cartão", systemImage: "pencil")
+                            }
+                            Button {
+                                cardPendingArchive = card
+                            } label: {
+                                Label("Arquivar Cartão", systemImage: "archivebox")
+                            }
                         }
                         Button(role: .destructive) {
                             cardPendingDelete = card

@@ -626,23 +626,17 @@ public final class FinancialDataStore: ObservableObject {
 
     public func deleteCreditCard(_ cardId: UUID) {
         let deletedTxIds = transactions
-            .filter { $0.creditCardId == cardId && $0.isCreditCardInvoicePayment && !$0.isPaid }
+            .filter { $0.creditCardId == cardId }
             .map(\.id)
-        let deletedInvIds = creditCardInvoices.filter { $0.creditCardId == cardId }.map(\.id)
+        let deletedInvIds = creditCardInvoices
+            .filter { $0.creditCardId == cardId }
+            .map(\.id)
 
-        transactions.removeAll { $0.creditCardId == cardId && $0.isCreditCardInvoicePayment && !$0.isPaid }
-        for idx in transactions.indices where transactions[idx].creditCardId == cardId {
-            transactions[idx].creditCardId = nil
-            transactions[idx].creditCardInvoiceYearMonthKey = nil
-            transactions[idx].creditCardInvoiceId = nil
-            if let fallbackBank = accounts.first?.id, !accounts.contains(where: { $0.id == transactions[idx].accountId }) {
-                transactions[idx].accountId = fallbackBank
-            }
-            cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactions[idx].id, operation: .upsert, entity: transactions[idx])
-        }
+        transactions.removeAll { $0.creditCardId == cardId }
         creditCardInvoices.removeAll { $0.creditCardId == cardId }
         creditCards.removeAll { $0.id == cardId }
         sortTransactions()
+        invalidateDerivedCaches()
         saveToDisk()
         for id in deletedTxIds {
             cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: id, operation: .delete)
@@ -651,6 +645,37 @@ public final class FinancialDataStore: ObservableObject {
             cloudSyncService?.recordLocalMutation(entityName: "credit_card_invoices", entityId: id, operation: .delete)
         }
         cloudSyncService?.recordLocalMutation(entityName: "credit_cards", entityId: cardId, operation: .delete)
+    }
+
+    public var unarchivedCreditCards: [CreditCard] {
+        creditCards.filter { !$0.isArchived }
+    }
+
+    public var archivedCreditCards: [CreditCard] {
+        creditCards.filter { $0.isArchived }
+    }
+
+    public func archiveCreditCard(_ cardId: UUID) {
+        guard let idx = creditCards.firstIndex(where: { $0.id == cardId }) else { return }
+        creditCards[idx].isArchived = true
+        creditCards[idx].archivedAt = Date()
+        invalidateDerivedCaches()
+        saveToDisk()
+        cloudSyncService?.recordLocalMutation(entityName: "credit_cards", entityId: cardId, operation: .upsert, entity: creditCards[idx])
+    }
+
+    public func unarchiveCreditCard(_ cardId: UUID) {
+        guard let idx = creditCards.firstIndex(where: { $0.id == cardId }) else { return }
+        creditCards[idx].isArchived = false
+        creditCards[idx].archivedAt = nil
+        invalidateDerivedCaches()
+        saveToDisk()
+        cloudSyncService?.recordLocalMutation(entityName: "credit_cards", entityId: cardId, operation: .upsert, entity: creditCards[idx])
+    }
+
+    public func creditCardDeletionImpact(_ cardId: UUID) -> (transactionCount: Int, openDebtAmount: Double) {
+        let txCount = transactions.filter { $0.creditCardId == cardId && !$0.isCreditCardInvoicePayment }.count
+        return (txCount, usedLimit(for: cardId))
     }
 
     public func creditCardPaymentCategoryId() -> UUID {
@@ -680,7 +705,7 @@ public final class FinancialDataStore: ObservableObject {
     }
 
     public func availableLimit(for cardId: UUID) -> Double {
-        guard let card = creditCard(for: cardId) else { return 0.0 }
+        guard let card = creditCard(for: cardId), !card.isArchived else { return 0.0 }
         return max(0.0, card.totalLimit - usedLimit(for: cardId))
     }
 

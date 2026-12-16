@@ -56,7 +56,7 @@ public struct TransactionDetailSheet: View {
 
         let fallbackCardId = editingTransaction?.creditCardId
             ?? initialCreditCardId
-            ?? store.creditCards.first?.id
+            ?? store.unarchivedCreditCards.first?.id
             ?? UUID()
 
         let fallbackCatId = editingTransaction?.categoryId
@@ -94,11 +94,11 @@ public struct TransactionDetailSheet: View {
     }
 
     private var usesCreditCard: Bool {
-        type == .expense && paymentMethodIsCard && !store.creditCards.isEmpty
+        type == .expense && paymentMethodIsCard && !(editingTransaction == nil ? store.unarchivedCreditCards : store.creditCards).isEmpty
     }
 
     private var selectedCard: CreditCard? {
-        store.creditCard(for: selectedCreditCardId) ?? store.creditCards.first
+        store.creditCard(for: selectedCreditCardId) ?? store.unarchivedCreditCards.first ?? store.creditCards.first
     }
 
     public var body: some View {
@@ -127,7 +127,7 @@ public struct TransactionDetailSheet: View {
                 }
 
                 Section("Classificação") {
-                    if type == .expense && store.isActiveProfileMain && !store.creditCards.isEmpty {
+                    if type == .expense && store.isActiveProfileMain && !(editingTransaction == nil ? store.unarchivedCreditCards : store.creditCards).isEmpty {
                         Picker("Meio de Pagamento", selection: $paymentMethodIsCard) {
                             Text("Conta Bancária").tag(false)
                             Text("Cartão de Crédito").tag(true)
@@ -137,7 +137,7 @@ public struct TransactionDetailSheet: View {
 
                     if usesCreditCard {
                         Picker("Cartão de Crédito", selection: $selectedCreditCardId) {
-                            ForEach(store.creditCards) { card in
+                            ForEach(editingTransaction == nil ? store.unarchivedCreditCards : store.creditCards) { card in
                                 HStack {
                                     Image(systemName: card.iconSymbol)
                                     Text(card.name)
@@ -380,7 +380,8 @@ public struct TransactionDetailSheet: View {
                     let mainId = store.mainProfile?.id
                     selectedReturnGlobalAccountId = store.accounts.first(where: { ($0.profileId ?? mainId) == mainId })?.id
                 }
-                if !store.creditCards.contains(where: { $0.id == selectedCreditCardId }), let firstCard = store.creditCards.first {
+                let pool = editingTransaction == nil ? store.unarchivedCreditCards : store.creditCards
+                if !pool.contains(where: { $0.id == selectedCreditCardId }), let firstCard = pool.first {
                     selectedCreditCardId = firstCard.id
                 }
                 if !store.categories.contains(where: { $0.id == selectedCategoryId }), let firstCat = store.categories.first(where: { $0.type == type }) ?? store.categories.first {
@@ -409,7 +410,7 @@ public struct TransactionDetailSheet: View {
             : (store.activeAccounts.first?.id ?? selectedAccountId)
 
         let effectiveCardId: UUID? = usesCreditCard
-            ? (store.creditCards.contains(where: { $0.id == selectedCreditCardId }) ? selectedCreditCardId : store.creditCards.first?.id)
+            ? ((editingTransaction == nil ? store.unarchivedCreditCards : store.creditCards).contains(where: { $0.id == selectedCreditCardId }) ? selectedCreditCardId : (editingTransaction == nil ? store.unarchivedCreditCards : store.creditCards).first?.id)
             : nil
 
         let effectiveCategoryId: UUID = store.categories.contains(where: { $0.id == selectedCategoryId })
